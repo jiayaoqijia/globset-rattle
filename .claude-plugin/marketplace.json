@@ -1,0 +1,15 @@
+{
+  "name": "globset-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use globset-rattle, a proved glob matcher for Rattle: globs with *, ?, **, classes and alternates, matched against paths one at a time or as a set, with a proof that a match means what the pattern says.",
+  "plugins": [
+    {
+      "name": "globset-rattle",
+      "source": "./",
+      "description": "Use globset-rattle, a proved glob matcher for Rattle: globs with *, ?, **, classes and alternates, matched against paths one at a time or as a set, with a proof that a match means what the pattern says."
+    }
+  ]
+}

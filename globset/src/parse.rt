@@ -1,0 +1,481 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The parser of globs, as in the Rust crate. Groups of alternatives are kept flat, between `Open` and `Close`, with
+//! `Sep` between their branches.
+
+use crate::GlobOptions;
+
+/// What went wrong while parsing a glob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ErrorKind {
+    /// Not made by this parser, as by the crate's since 0.4.11. Kept for its name.
+    InvalidRecursive,
+    /// `[` without `]`
+    UnclosedClass,
+    /// A range in a class whose end comes before its start, as Unicode scalar values
+    InvalidRange(u32, u32),
+    /// `}` without `{`
+    UnopenedAlternates,
+    /// `{` without `}`
+    UnclosedAlternates,
+    /// Not made by this parser, as by the crate's. Kept for its name.
+    NestedAlternates,
+    /// More than 100 groups inside each other
+    TooManyNestedAlternates,
+    /// `\` at the end, when it escapes
+    DanglingEscape,
+    /// The groups of alternatives make more than 65,536 tokens in all, which this port refuses
+    TooManyAlternatives,
+}
+
+/// A glob that could not be parsed, and why.
+#[derive(Clone, Debug, Drop, PartialEq)]
+pub struct Error {
+    pub glob: String,
+    pub kind: ErrorKind,
+}
+
+impl ErrorKind {
+    /// The crate's description.
+    pub fn description(&self) -> &'static str {
+        match self {
+            ErrorKind::InvalidRecursive => "invalid use of **; must be one path component",
+            ErrorKind::UnclosedClass => "unclosed character class; missing ']'",
+            ErrorKind::InvalidRange(_, _) => "invalid character range",
+            ErrorKind::UnopenedAlternates => "unopened alternate group; missing '{' (maybe escape '}' with '[}]'?)",
+            ErrorKind::UnclosedAlternates => "unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)",
+            ErrorKind::NestedAlternates => "nested alternate groups are not allowed",
+            ErrorKind::TooManyNestedAlternates => "alternate groups nested too deeply",
+            ErrorKind::DanglingEscape => "dangling '\\'",
+            ErrorKind::TooManyAlternatives => "alternate groups make too many alternatives",
+        }
+    }
+}
+
+impl Error {
+    /// As the crate's `Display`: `error parsing glob '…': …`, and for a range the two characters.
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        out.push_str("error parsing glob '");
+        out.push_str(&self.glob);
+        out.push_str("': ");
+        out.push_str(self.kind.description());
+        out
+    }
+}
+
+/// A token of a parsed glob, over Unicode scalar values.
+#[derive(Clone, Debug, Drop, PartialEq)]
+pub enum PTok {
+    Literal(u32),
+    Any,
+    ZeroOrMore,
+    RecursivePrefix,
+    RecursiveSuffix,
+    RecursiveZeroOrMore,
+    Class(bool, Vec<(u32, u32)>),
+    Open,
+    Sep,
+    Close,
+}
+
+const SLASH: u32 = 47;
+const MAX_ALTERNATES_DEPTH: usize = 100;
+
+/// The Unicode scalar values of a text. Bytes that are not UTF-8, which a `&str` never has, each become U+FFFD.
+pub(crate) fn decode(bytes: &[u8]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    for _step in 0..n {
+        if i >= n {
+            break;
+        }
+        let b = bytes[i] as u32;
+        let width: usize = if b < 0x80 {
+            1
+        } else if b >= 0xF0 {
+            4
+        } else if b >= 0xE0 {
+            3
+        } else if b >= 0xC0 {
+            2
+        } else {
+            1
+        };
+        if width == 1 || width > n - i {
+            out.push(if b < 0x80 { b } else { 0xFFFD });
+            i += 1;
+        } else {
+            let mut c: u32 = if width == 2 { b % 32 } else if width == 3 { b % 16 } else { b % 8 };
+            for j in 1..width {
+                let x = bytes[i + j] as u32;
+                c = (c % 0x400_0000) * 64 + x % 64;
+            }
+            out.push(c % 0x20_0000);
+            i += width;
+        }
+    }
+    out
+}
+
+/// The parser's state, as the crate's `Parser`.
+#[derive(Drop)]
+struct Parser {
+    chars: Vec<u32>,
+    pos: usize,
+    prev: Option<u32>,
+    cur: Option<u32>,
+    found_unclosed_class: bool,
+    depth: usize,
+    out: Vec<PTok>,
+}
+
+impl Parser {
+    fn bump(&mut self) -> Option<u32> {
+        self.prev = self.cur;
+        if self.pos < self.chars.len() {
+            self.cur = Some(self.chars[self.pos]);
+            self.pos += 1;
+        } else {
+            self.cur = None;
+        }
+        self.cur
+    }
+
+    fn peek(&self) -> Option<u32> {
+        if self.pos < self.chars.len() { Some(self.chars[self.pos]) } else { None }
+    }
+
+    /// Whether the current branch has a token.
+    fn have_tokens(&self) -> bool {
+        match self.out.last() {
+            None => false,
+            Some(PTok::Open) => false,
+            Some(PTok::Sep) => false,
+            Some(_) => true,
+        }
+    }
+
+    fn push(&mut self, t: PTok) {
+        self.out.push(t);
+    }
+
+    fn parse_star(&mut self) -> Result<(), ErrorKind> {
+        let prev = self.prev;
+        if self.peek() != Some('*' as u32) {
+            self.push(PTok::ZeroOrMore);
+            return Ok(());
+        }
+        self.bump();
+        if !self.have_tokens() {
+            match self.peek() {
+                Some(c) => {
+                    if c == SLASH {
+                        self.push(PTok::RecursivePrefix);
+                        self.bump();
+                    } else {
+                        self.push(PTok::ZeroOrMore);
+                        self.push(PTok::ZeroOrMore);
+                    }
+                }
+                None => self.push(PTok::RecursivePrefix),
+            }
+            return Ok(());
+        }
+        if prev != Some(SLASH) {
+            if self.depth == 0 || (prev != Some(',' as u32) && prev != Some('{' as u32)) {
+                self.push(PTok::ZeroOrMore);
+                self.push(PTok::ZeroOrMore);
+                return Ok(());
+            }
+        }
+        let is_suffix = match self.peek() {
+            None => {
+                self.bump();
+                true
+            }
+            Some(c) => {
+                if (c == ',' as u32 || c == '}' as u32) && self.depth > 0 {
+                    true
+                } else if c == SLASH {
+                    self.bump();
+                    false
+                } else {
+                    self.push(PTok::ZeroOrMore);
+                    self.push(PTok::ZeroOrMore);
+                    return Ok(());
+                }
+            }
+        };
+        let last = self.out.pop();
+        match last {
+            Some(PTok::RecursivePrefix) => self.push(PTok::RecursivePrefix),
+            Some(PTok::RecursiveSuffix) => self.push(PTok::RecursiveSuffix),
+            _ => {
+                if is_suffix {
+                    self.push(PTok::RecursiveSuffix);
+                } else {
+                    self.push(PTok::RecursiveZeroOrMore);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `[:name:]` inside a class, at `[` with `:` next. On a name that the crate doesn't know, the text stays read,
+    /// as in the crate.
+    fn try_parse_posix_class(&mut self, ranges: &mut Vec<(u32, u32)>) -> bool {
+        let saved_pos = self.pos;
+        let saved_prev = self.prev;
+        let saved_cur = self.cur;
+        if self.bump() != Some(':' as u32) {
+            self.pos = saved_pos;
+            self.prev = saved_prev;
+            self.cur = saved_cur;
+            return false;
+        }
+        let mut name: Vec<u32> = Vec::new();
+        let bound = self.chars.len() + 1;
+        for _step in 0..bound {
+            let c = self.bump();
+            match c {
+                Some(x) => {
+                    if x == ':' as u32 && self.peek() == Some(']' as u32) {
+                        self.bump();
+                        return posix_ranges(&name, ranges);
+                    } else if 'a' as u32 <= x && x <= 'z' as u32 && name.len() < 8 {
+                        name.push(x);
+                    } else {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        self.pos = saved_pos;
+        self.prev = saved_prev;
+        self.cur = saved_cur;
+        false
+    }
+
+    fn parse_class(&mut self, opts: &GlobOptions) -> Result<(), ErrorKind> {
+        let saved_pos = self.pos;
+        let saved_prev = self.prev;
+        let saved_cur = self.cur;
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let negated = match self.peek() {
+            Some(c) => {
+                if c == '!' as u32 || c == '^' as u32 {
+                    self.bump();
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        };
+        let mut first = true;
+        let mut in_range = false;
+        let bound = self.chars.len() + 1;
+        for _step in 0..bound {
+            let next = self.bump();
+            let c = match next {
+                Some(c) => c,
+                None => {
+                    if opts.allow_unclosed_class {
+                        self.pos = saved_pos;
+                        self.cur = saved_cur;
+                        self.prev = saved_prev;
+                        self.found_unclosed_class = true;
+                        self.push(PTok::Literal('[' as u32));
+                        return Ok(());
+                    }
+                    return Err(ErrorKind::UnclosedClass);
+                }
+            };
+            if c == ']' as u32 {
+                if first {
+                    ranges.push((c, c));
+                } else {
+                    break;
+                }
+            } else if c == '-' as u32 {
+                if first {
+                    ranges.push((c, c));
+                } else if in_range {
+                    match ranges.pop() {
+                        Some(r) => {
+                            if c < r.0 {
+                                return Err(ErrorKind::InvalidRange(r.0, c));
+                            }
+                            ranges.push((r.0, c));
+                        }
+                        None => {}
+                    }
+                    in_range = false;
+                } else {
+                    in_range = true;
+                }
+            } else if c == '[' as u32 && !in_range && self.peek() == Some(':' as u32) {
+                if !self.try_parse_posix_class(&mut ranges) {
+                    ranges.push((c, c));
+                }
+                in_range = false;
+            } else {
+                if in_range {
+                    match ranges.pop() {
+                        Some(r) => {
+                            if c < r.0 {
+                                return Err(ErrorKind::InvalidRange(r.0, c));
+                            }
+                            ranges.push((r.0, c));
+                        }
+                        None => {}
+                    }
+                } else {
+                    ranges.push((c, c));
+                }
+                in_range = false;
+            }
+            first = false;
+        }
+        if in_range {
+            ranges.push(('-' as u32, '-' as u32));
+        }
+        self.push(PTok::Class(negated, ranges));
+        Ok(())
+    }
+
+    fn parse(&mut self, opts: &GlobOptions) -> Result<(), ErrorKind> {
+        let bound = self.chars.len() + 1;
+        for _step in 0..bound {
+            let c = match self.bump() {
+                Some(c) => c,
+                None => return Ok(()),
+            };
+            if c == '?' as u32 {
+                self.push(PTok::Any);
+            } else if c == '*' as u32 {
+                self.parse_star()?;
+            } else if c == '[' as u32 && !self.found_unclosed_class {
+                self.parse_class(opts)?;
+            } else if c == '{' as u32 {
+                if self.depth >= MAX_ALTERNATES_DEPTH {
+                    return Err(ErrorKind::TooManyNestedAlternates);
+                }
+                self.depth += 1;
+                self.push(PTok::Open);
+            } else if c == '}' as u32 {
+                if self.depth == 0 {
+                    return Err(ErrorKind::UnopenedAlternates);
+                }
+                self.depth -= 1;
+                self.push(PTok::Close);
+            } else if c == ',' as u32 {
+                if self.depth == 0 {
+                    self.push(PTok::Literal(c));
+                } else {
+                    self.push(PTok::Sep);
+                }
+            } else if c == '\\' as u32 {
+                if opts.backslash_escape {
+                    match self.bump() {
+                        Some(e) => self.push(PTok::Literal(e)),
+                        None => return Err(ErrorKind::DanglingEscape),
+                    }
+                } else {
+                    self.push(PTok::Literal(c));
+                }
+            } else {
+                self.push(PTok::Literal(c));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The ranges of a POSIX class, as the crate gives them.
+fn posix_ranges(name: &[u32], ranges: &mut Vec<(u32, u32)>) -> bool {
+    if named(name, "alnum") {
+        ranges.push((48, 57));
+        ranges.push((65, 90));
+        ranges.push((97, 122));
+    } else if named(name, "alpha") {
+        ranges.push((65, 90));
+        ranges.push((97, 122));
+    } else if named(name, "blank") {
+        ranges.push((9, 9));
+        ranges.push((32, 32));
+    } else if named(name, "cntrl") {
+        ranges.push((0, 31));
+        ranges.push((127, 127));
+    } else if named(name, "digit") {
+        ranges.push((48, 57));
+    } else if named(name, "graph") {
+        ranges.push((33, 126));
+    } else if named(name, "lower") {
+        ranges.push((97, 122));
+    } else if named(name, "print") {
+        ranges.push((32, 126));
+    } else if named(name, "punct") {
+        ranges.push((33, 47));
+        ranges.push((58, 64));
+        ranges.push((91, 96));
+        ranges.push((123, 126));
+    } else if named(name, "space") {
+        ranges.push((9, 13));
+        ranges.push((32, 32));
+    } else if named(name, "upper") {
+        ranges.push((65, 90));
+    } else if named(name, "xdigit") {
+        ranges.push((48, 57));
+        ranges.push((65, 70));
+        ranges.push((97, 102));
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Whether the scalar values are the ASCII text.
+fn named(name: &[u32], text: &str) -> bool {
+    let t = text.as_bytes();
+    if name.len() != t.len() {
+        return false;
+    }
+    for k in 0..t.len() {
+        if name[k] != t[k] as u32 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The tokens of a glob, as the crate's parser makes them.
+pub fn parse(glob: &str, opts: &GlobOptions) -> Result<Vec<PTok>, Error> {
+    let mut p = Parser {
+        chars: decode(glob.as_bytes()),
+        pos: 0,
+        prev: None,
+        cur: None,
+        found_unclosed_class: false,
+        depth: 0,
+        out: Vec::new(),
+    };
+    let kind = match p.parse(opts) {
+        Ok(()) => {
+            if p.depth > 0 {
+                Some(ErrorKind::UnclosedAlternates)
+            } else {
+                None
+            }
+        }
+        Err(k) => Some(k),
+    };
+    match kind {
+        Some(k) => Err(Error { glob: glob.to_string(), kind: k }),
+        None => Ok(p.out),
+    }
+}

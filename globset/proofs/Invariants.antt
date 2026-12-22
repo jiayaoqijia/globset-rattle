@@ -1,0 +1,136 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use Bool
+use Rattle.globset.crate.given as given
+from Rattle.globset.specs use lit, lit_eq, after, all_match, any_glob, in_ranges, matches, matching, some_matches
+from Rattle.globset.crate.proofs.Steps use later_ok, slash_later
+from Rattle.globset.crate.proofs.Index use IdxUpTo, Sound, Complete
+from Rattle.globset.specs use glob_matches, last_byte, mem
+from Rattle.globset.types use Glob
+from native.List use get_elem?
+from RattleGenerated.Prelude use Some
+from std.Logic use ◌⊎◌
+from native.Bool use eqb
+from std.Bool use false, true
+from std.List use List, ◌++◌
+from native.List use drop, get_or, length, take
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub matcher-in_ranges {𝓁} : given.matcher-in_ranges-given {𝓁, _}
+matcher-in_ranges = record {
+  loop-r = λ now. in_ranges now.ranges.now now.b ≡ in_ranges now.r-iterator now.b;
+}
+
+abbrev pub matcher-step {𝓁} : given.matcher-step-given {𝓁, _}
+matcher-step = record {
+  loop-k = λ now.
+      (now.k ≤ now.n + 1) × (now.n ≡ length now.path.now) × (length now.ok.now ≡ now.n + 1) × (length now.new ≡ now.k)
+      × ((j : ℕ) → j < now.k → get_or now.new j false ≡ after now.ci now.sep now.t.now now.ok.now now.path.now (now.n - j))
+      × (now.slash ≡ slash_later now.ok.now now.path.now (now.n + 1 - now.k))
+      × (now.some ≡ later_ok now.ok.now now.path.now (now.n + 1 - now.k));
+  loop-k-measure = λ now. now.n + 1 - now.k;
+}
+
+abbrev pub matcher-matches_seq {𝓁} : given.matcher-matches_seq-given {𝓁, _}
+matcher-matches_seq = record {
+  loop-k = λ now.
+      (now.k ≤ now.n + 1) × (now.n ≡ length now.path.now) × (length now.ok ≡ now.k)
+      × ((j : ℕ) → j < now.k → get_or now.ok j false ≡ eqb j 0);
+  loop-k-measure = λ now. now.n + 1 - now.k;
+  loop-j = λ now.
+      (now.j ≤ length now.seq.now) × (now.n ≡ length now.path.now) × (length now.ok ≡ now.n + 1)
+      × ((k : ℕ) → k ≤ now.n
+          → get_or now.ok k false ≡ matches now.ci now.sep (drop now.j now.seq.now) now.path.now (now.n - k));
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub matcher-some_matches {𝓁} : given.matcher-some_matches-given {𝓁, _}
+matcher-some_matches = record {
+  loop-seq = λ now.
+      some_matches now.ci now.sep now.seqs.now now.path.now ≡ some_matches now.ci now.sep now.seq-iterator now.path.now;
+}
+
+abbrev pub set-impl-GlobSet-is_match_bytes {𝓁} : given.set-impl-GlobSet-is_match_bytes-given {𝓁, _}
+set-impl-GlobSet-is_match_bytes = record {
+  loop-g = λ now. any_glob now.self.now.globs now.path.now ≡ any_glob now.g-iterator now.path.now;
+}
+
+abbrev pub set-impl-GlobSet-matches_all_bytes {𝓁} : given.set-impl-GlobSet-matches_all_bytes-given {𝓁, _}
+set-impl-GlobSet-matches_all_bytes = record {
+  loop-g = λ now. all_match now.self.now.globs now.path.now ≡ all_match now.g-iterator now.path.now;
+}
+
+abbrev pub set-impl-GlobSet-matches_bytes {𝓁} : given.set-impl-GlobSet-matches_bytes-given {𝓁, _}
+set-impl-GlobSet-matches_bytes = record {
+  loop-i = λ now.
+      (now.i ≤ now.n) × (now.n ≡ length now.self.now.globs)
+      × (now.out ++ matching (drop now.i now.self.now.globs) now.path.now now.i ≡ matching now.self.now.globs now.path.now 0)
+      × (length now.hit ≡ now.n)
+      × ((g : Glob) (j : ℕ) → get_elem? now.self.now.globs j ≡ Some g → get_or now.hit j false ≡ glob_matches g now.path.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub matcher-is_lit {𝓁} : given.matcher-is_lit-given {𝓁, _}
+matcher-is_lit = record {
+  loop-t = λ now. lit now.toks.now ≡ lit now.t-iterator;
+}
+
+abbrev pub matcher-lit_eq {𝓁} : given.matcher-lit_eq-given {𝓁, _}
+matcher-lit_eq = record {
+  loop-t = λ now. lit_eq now.ci now.sep now.toks.now now.path.now now.at ≡ lit_eq now.ci now.sep now.t-iterator now.path.now now.p;
+}
+
+abbrev pub matcher-lit_len {𝓁} : given.matcher-lit_len-given {𝓁, _}
+matcher-lit_len = record {
+  loop-a = λ now. (now.a ≤ length now.toks.now) × (lit (take now.a now.toks.now) ≡ true);
+  loop-a-measure = λ now. length now.toks - now.a;
+}
+
+abbrev pub matcher-next_run {𝓁} : given.matcher-next_run-given {𝓁, _}
+matcher-next_run = record {
+  loop-q = λ now. now.q ≤ length now.seq.now;
+  loop-q-measure = λ now. length now.seq - now.q;
+}
+
+abbrev pub matcher-occurs {𝓁} : given.matcher-occurs-given {𝓁, _}
+matcher-occurs = record {
+  loop-p = λ now. (now.p ≤ length now.path.now + 1)
+      × ((q : ℕ) → q < now.p → lit_eq now.ci now.sep now.mid.now now.path.now q ≡ false);
+  loop-p-measure = λ now. length now.path + 1 - now.p;
+}
+
+abbrev pub set-index {𝓁} : given.set-index-given {𝓁, _}
+set-index = record {
+  loop-b = λ now. (length now.buckets ≡ now.b) × (now.b ≤ 256);
+  loop-b-measure = λ now. 256 - now.b;
+  loop-i = λ now. (length now.buckets ≡ 256) × (now.i ≤ now.n) × (now.n ≡ length now.globs.now)
+      × IdxUpTo now.globs.now now.buckets now.rest now.i;
+  loop-i-measure = λ now. now.n - now.i;
+  loop-k = λ now. (length now.buckets ≡ 256) × (now.k ≤ now.m) × (now.m ≡ length now.g.now.seqs)
+      × (now.i < now.n) × (now.n ≡ length now.globs.now) × (get_elem? now.globs.now now.i ≡ Some now.g.now)
+      × (now.g.now.opts.case_insensitive ≡ false)
+      × IdxUpTo now.globs.now now.buckets now.rest now.i
+      × ((s : List ℕ) → some_matches now.g.now.opts.case_insensitive now.g.now.opts.literal_separator
+              (take now.k now.g.now.seqs) s ≡ true
+          → (mem now.i now.rest ≡ true) ⊎ (mem now.i (get_or now.buckets (last_byte s) []) ≡ true));
+  loop-k-measure = λ now. now.m - now.k;
+}
+
+abbrev pub set-impl-GlobSet-hits {𝓁} : given.set-impl-GlobSet-hits-given {𝓁, _}
+set-impl-GlobSet-hits = record {
+  loop-_round = λ now. (length now.hit ≡ now._round) × ((j : ℕ) → get_or now.hit j false ≡ false);
+  loop-i = λ now. (length now.hit ≡ now.n) × (now.n ≡ length now.self.now.globs)
+      × Sound now.self.now.globs now.path.now now.hit
+      × Complete now.self.now.globs now.path.now now.self.now.rest now.i-iterator now.hit;
+  loop-j = λ now. (length now.hit ≡ now.n) × (now.n ≡ length now.self.now.globs)
+      × Sound now.self.now.globs now.path.now now.hit
+      × Complete now.self.now.globs now.path.now now.self.now.rest [] now.hit
+      × Complete now.self.now.globs now.path.now (get_or now.self.now.buckets now.key []) now.j-iterator now.hit;
+}

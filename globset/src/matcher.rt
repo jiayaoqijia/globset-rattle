@@ -1,0 +1,405 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Matching a compiled glob against the bytes of a path. The tokens are taken from the last to the first, and for each
+//! one the matcher knows, for every place in the path, whether the tokens from there on match the rest of the path.
+//! That takes time in proportion to the number of tokens times the length of the path.
+
+use crate::Tok;
+
+ghost { from native.List use get_or };
+ghost { from native.Bool use eqb };
+ghost { from native.Bool use leb };
+ghost { from native.Bool use ltb };
+
+/// Whether `b` is in one of the ranges.
+pub(crate) fn in_ranges(ranges: &[(u8, u8)], b: u8) -> bool
+    ensures { result ≡ specs.in_ranges ranges.now b }
+{
+    for &r in ranges {
+        if r.0 <= b && b <= r.1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The lower case of an ASCII letter, and other bytes as they are.
+pub(crate) fn lower(b: u8) -> u8
+    ensures { result ≡ specs.lower b }
+{
+    if b'A' <= b && b <= b'Z' { b + 32 } else { b }
+}
+
+/// The other case of an ASCII letter, and other bytes as they are.
+pub(crate) fn other_case(b: u8) -> u8
+    ensures { result ≡ specs.other_case b }
+{
+    if b'A' <= b && b <= b'Z' {
+        b + 32
+    } else if b'a' <= b && b <= b'z' {
+        b - 32
+    } else {
+        b
+    }
+}
+
+/// Whether a token that stands for one byte matches `b`.
+pub(crate) fn byte_ok(ci: bool, sep: bool, t: &Tok, b: u8) -> bool
+    ensures { result ≡ specs.byte_ok ci sep t.now b }
+{
+    match t {
+        Tok::Byte(c) => b == *c || (ci && lower(b) == lower(*c)),
+        Tok::Any => !(sep && b == b'/'),
+        Tok::Class(negated, ranges) => {
+            let inside = in_ranges(ranges, b) || (ci && in_ranges(ranges, other_case(b)));
+            if *negated { !inside && !(sep && b == b'/') } else { inside }
+        }
+        _ => false,
+    }
+}
+
+/// What a token gives at the end of the path, where it can only match nothing.
+fn end_value(ci: bool, sep: bool, t: &Tok, here: bool) -> bool
+    ensures { result ≡ (specs.piece ci sep t.now [] && here) }
+{
+    match t {
+        Tok::Star => here,
+        Tok::RecPrefix => here,
+        Tok::All => here,
+        _ => false,
+    }
+}
+
+/// Whether a later place has `/` before it and the answer true, one place further back.
+fn slash_update(b: u8, next: bool, slash: bool) -> bool
+    ensures { result ≡ ((eqb b 47 && next) || slash) }
+{
+    (b == b'/' && next) || slash
+}
+
+fn either(a: bool, b: bool) -> bool
+    ensures { result ≡ (a || b) }
+{
+    a || b
+}
+
+/// What a token gives at a place before the end. `here` and `next` are the answers of the later tokens here and at
+/// the next place, `before` is what the token gave at the next place, and `b` is the byte here.
+fn value(ci: bool, sep: bool, t: &Tok, here: bool, next: bool, before: bool, b: u8, slash: bool, some: bool) -> bool
+    ensures { result ≡ specs.step_value ci sep t.now here next before b slash some }
+{
+    match t {
+        Tok::Star => here || (!(sep && b == b'/') && before),
+        Tok::RecPrefix => here || slash,
+        Tok::RecSuffix => b == b'/' && some,
+        Tok::RecAny => b == b'/' && slash,
+        Tok::All => here || some,
+        _ => byte_ok(ci, sep, t, b) && next,
+    }
+}
+
+/// One token, from the answers `ok` of the tokens after it. Both lists hold an answer for each place of the path,
+/// from the end back to the start.
+pub(crate) fn step(ci: bool, sep: bool, t: &Tok, ok: &[bool], path: &[u8]) -> Vec<bool>
+    requires { length ok.now ≡ length path.now + 1 }
+    ensures size { length result ≡ length path.now + 1 }
+    ensures value {
+        (k : ℕ) → k ≤ length path.now
+            → get_or result k false ≡ specs.after ci sep t.now ok.now path.now (length path.now - k)
+    }
+{
+    let n = path.len();
+    let mut new: Vec<bool> = Vec::new();
+    // Whether some later place j has a `/` before it and the answer true there
+    let mut slash = false;
+    // Whether some later place has the answer true
+    let mut some = false;
+    let mut k = 0;
+    while k <= n {
+        let here = ok[k];
+        let v = if k == 0 {
+            end_value(ci, sep, t, here)
+        } else {
+            let b = path[n - k];
+            let next = ok[k - 1];
+            slash = slash_update(b, next, slash);
+            some = either(next, some);
+            let before = new[k - 1];
+            value(ci, sep, t, here, next, before, b, slash, some)
+        };
+        new.push(v);
+        k += 1;
+    }
+    new
+}
+
+/// Whether the tokens match the whole path.
+pub(crate) fn matches_seq(ci: bool, sep: bool, seq: &[Tok], path: &[u8]) -> bool
+    ensures { result ≡ specs.matches ci sep seq.now path.now 0 }
+{
+    let n = path.len();
+    let mut ok: Vec<bool> = Vec::new();
+    let mut k = 0;
+    while k <= n {
+        ok.push(k == 0);
+        k += 1;
+    }
+    let mut j = seq.len();
+    while j > 0 {
+        j -= 1;
+        ok = step(ci, sep, &seq[j], &ok, path);
+    }
+    ok[n]
+}
+
+// ---- The crate's strategies: shapes of sequence that need no table
+
+/// Whether a token stands for one byte.
+fn is_single(t: &Tok) -> bool
+    ensures { result ≡ specs.single t.now }
+{
+    match t {
+        Tok::Byte(_) => true,
+        Tok::Any => true,
+        Tok::Class(_, _) => true,
+        _ => false,
+    }
+}
+
+fn is_star(t: &Tok) -> bool
+    ensures { result ≡ true → t.now ≡ types.Star }
+{
+    match t {
+        Tok::Star => true,
+        _ => false,
+    }
+}
+
+fn is_rec_prefix(t: &Tok) -> bool
+    ensures { result ≡ true → t.now ≡ types.RecPrefix }
+{
+    match t {
+        Tok::RecPrefix => true,
+        _ => false,
+    }
+}
+
+fn is_rec_suffix(t: &Tok) -> bool
+    ensures { result ≡ true → t.now ≡ types.RecSuffix }
+{
+    match t {
+        Tok::RecSuffix => true,
+        _ => false,
+    }
+}
+
+/// Whether every token stands for one byte.
+fn is_lit(toks: &[Tok]) -> bool
+    ensures { result ≡ specs.lit toks.now }
+{
+    for t in toks {
+        if !is_single(t) {
+            return false;
+        }
+    }
+    true
+}
+
+/// How many tokens at the start stand for one byte each.
+fn lit_len(toks: &[Tok]) -> usize
+    ensures { (result ≤ length toks.now) × (specs.lit (take result toks.now) ≡ true) }
+{
+    let mut a = 0;
+    while a < toks.len() && is_single(&toks[a]) {
+        a += 1;
+    }
+    a
+}
+
+/// Whether the tokens, each of one byte, match the bytes of the path from `at` on, one byte each.
+fn lit_eq(ci: bool, sep: bool, toks: &[Tok], path: &[u8], at: usize) -> bool
+    ensures { result ≡ specs.lit_eq ci sep toks.now path.now at }
+{
+    let mut p = at;
+    for t in toks {
+        if !is_single(t) {
+            return false;
+        }
+        if p >= path.len() {
+            return false;
+        }
+        if !byte_ok(ci, sep, t, path[p]) {
+            return false;
+        }
+        p += 1;
+    }
+    true
+}
+
+/// A literal path, or `?akefile`.
+fn test_lit(ci: bool, sep: bool, seq: &[Tok], path: &[u8]) -> bool
+    ensures { result ≡ (specs.lit_eq ci sep seq.now path.now 0 && eqb (length seq.now) (length path.now)) }
+{
+    lit_eq(ci, sep, seq, path, 0) && seq.len() == path.len()
+}
+
+/// `dir/**`: the tokens before it, then `/`.
+fn test_rsuf(ci: bool, sep: bool, pre: &[Tok], path: &[u8]) -> bool
+    ensures {
+        result ≡ (specs.lit_eq ci sep pre.now path.now 0
+            && (ltb (length pre.now) (length path.now) && eqb (get_or path.now (length pre.now) 0) 47))
+    }
+{
+    let k = pre.len();
+    lit_eq(ci, sep, pre, path, 0) && k < path.len() && path[k] == b'/'
+}
+
+/// `**/name`: the name at the end, after a `/` or as the whole path.
+fn test_base(ci: bool, sep: bool, post: &[Tok], path: &[u8]) -> bool
+    ensures {
+        result ≡ (leb (length post.now) (length path.now)
+           && ((eqb (length path.now - length post.now) 0
+                || eqb (get_or path.now (length path.now - length post.now - 1) 0) 47)
+               && specs.lit_eq ci sep post.now path.now (length path.now - length post.now)))
+    }
+{
+    let k = post.len();
+    if k > path.len() {
+        return false;
+    }
+    let j = path.len() - k;
+    (j == 0 || path[j - 1] == b'/') && lit_eq(ci, sep, post, path, j)
+}
+
+/// `**/*.ext`, without `literal_separator`.
+fn test_ext(ci: bool, post: &[Tok], path: &[u8]) -> bool
+    ensures {
+        result ≡ (leb (length post.now) (length path.now)
+            && specs.lit_eq ci false post.now path.now (length path.now - length post.now))
+    }
+{
+    let k = post.len();
+    if k > path.len() {
+        return false;
+    }
+    lit_eq(ci, false, post, path, path.len() - k)
+}
+
+/// `pre*post`, such as `*.rs` or `docs/*.md`, without `literal_separator`.
+fn test_star(ci: bool, pre: &[Tok], post: &[Tok], path: &[u8]) -> bool
+    ensures {
+        result ≡ (specs.lit_eq ci false pre.now path.now 0
+           && (leb (length pre.now + length post.now) (length path.now)
+               && specs.lit_eq ci false post.now path.now (length path.now - length post.now)))
+    }
+{
+    let a = pre.len();
+    let k = post.len();
+    if !lit_eq(ci, false, pre, path, 0) {
+        return false;
+    }
+    if a > path.len() || k > path.len() - a {
+        return false;
+    }
+    lit_eq(ci, false, post, path, path.len() - k)
+}
+
+/// What the crate's strategies give: a literal path, `**/name`, `*.ext` and `**/*.ext`, `pre*post` and `dir/**`.
+/// For other shapes, `None`.
+fn fast(ci: bool, sep: bool, seq: &[Tok], path: &[u8]) -> Option<bool>
+    ensures { (b : Bool) → result ≡ Some b → b ≡ specs.matches ci sep seq.now path.now 0 }
+{
+    let n = seq.len();
+    if is_lit(seq) {
+        return Some(test_lit(ci, sep, seq, path));
+    }
+    if n == 0 {
+        return None;
+    }
+    if is_rec_suffix(&seq[n - 1]) && is_lit(&seq[..n - 1]) {
+        return Some(test_rsuf(ci, sep, &seq[..n - 1], path));
+    }
+    if is_rec_prefix(&seq[0]) {
+        if is_lit(&seq[1..]) {
+            return Some(test_base(ci, sep, &seq[1..], path));
+        }
+        if !sep && n >= 2 && is_star(&seq[1]) && is_lit(&seq[2..]) {
+            return Some(test_ext(ci, &seq[2..], path));
+        }
+        return None;
+    }
+    if !sep {
+        let a = lit_len(seq);
+        if a < n && is_star(&seq[a]) && is_lit(&seq[a + 1..]) {
+            return Some(test_star(ci, &seq[..a], &seq[a + 1..], path));
+        }
+    }
+    None
+}
+
+/// Where the first run of one-byte tokens from `from` on starts, and how long it is.
+fn next_run(seq: &[Tok], from: usize) -> (usize, usize)
+    requires { from ≤ length seq.now }
+    ensures {
+        (result.0 ≤ length seq.now) × (result.1 ≤ length seq.now - result.0)
+        × (specs.lit (take result.1 (drop result.0 seq.now)) ≡ true)
+    }
+{
+    let mut q = from;
+    while q < seq.len() && !is_single(&seq[q]) {
+        q += 1;
+    }
+    (q, lit_len(&seq[q..]))
+}
+
+/// Whether the tokens, each of one byte, match the path at some place.
+fn occurs(ci: bool, sep: bool, mid: &[Tok], path: &[u8]) -> bool
+    ensures { result ≡ false → (p : ℕ) → p ≤ length path.now → specs.lit_eq ci sep mid.now path.now p ≡ false }
+{
+    let mut p = 0;
+    while p <= path.len() {
+        if lit_eq(ci, sep, mid, path, p) {
+            return true;
+        }
+        p += 1;
+    }
+    false
+}
+
+/// Whether the tokens match the whole path: by a strategy if one fits, else by the table. Before the table, the
+/// one-byte tokens at the start have to match there, and the first run of them after that somewhere.
+fn seq_matches(ci: bool, sep: bool, seq: &[Tok], path: &[u8]) -> bool
+    ensures { result ≡ specs.matches ci sep seq.now path.now 0 }
+{
+    match fast(ci, sep, seq, path) {
+        Some(b) => b,
+        None => general(ci, sep, seq, path),
+    }
+}
+
+fn general(ci: bool, sep: bool, seq: &[Tok], path: &[u8]) -> bool
+    ensures { result ≡ specs.matches ci sep seq.now path.now 0 }
+{
+    let a = lit_len(seq);
+    if !lit_eq(ci, sep, &seq[..a], path, 0) {
+        return false;
+    }
+    let run = next_run(seq, a);
+    if run.1 > 0 && !occurs(ci, sep, &seq[run.0..][..run.1], path) {
+        return false;
+    }
+    matches_seq(ci, sep, seq, path)
+}
+
+/// Whether one of the sequences matches the whole path.
+pub(crate) fn some_matches(ci: bool, sep: bool, seqs: &[Vec<Tok>], path: &[u8]) -> bool
+    ensures { result ≡ specs.some_matches ci sep seqs.now path.now }
+{
+    for seq in seqs {
+        if seq_matches(ci, sep, seq, path) {
+            return true;
+        }
+    }
+    false
+}

@@ -1,0 +1,377 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws behind the crate's strategies: what `matches` gives for a sequence of one-byte tokens, and for such a
+-- sequence after `*`, `**/` or both, or before `/**`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.globset.specs use all_allowed, any_up_to, byte_ok, ends_slash, lit, lit_eq, matches, one, piece, single,
+    slice, starts_slash
+from Rattle.globset.types use Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from Rattle.globset.crate.proofs.Steps use any_cong, any_shift, any_zero, ends_slash_slice, length_slice, slice_cons
+from native.List use drop, get_elem?, get_or, length, lengths, take, take-append-drop
+from RattleGenerated.Prelude use None, Some
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use ◌&&◌, ◌||◌, cond
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Booleans
+
+pub bool_ext : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+bool_ext true true p q = refl
+bool_ext true false p q = sym (p refl)
+bool_ext false true p q = q refl
+bool_ext false false p q = refl
+
+pub and_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+and_true true true h = (refl, refl)
+and_true true false h = absurd (cc h)
+and_true false b h = absurd (cc h)
+
+-- ---- `any_up_to`
+
+pub any_some : (n m : ℕ) (f : ℕ → Bool) → m ≤ n → f m ≡ true → any_up_to n f ≡ true
+any_some zero m f le h = let e : m ≡ 0 = omega in rw (sym e) h
+any_some (suc n) m f le h =
+  let cases : (m ≡ suc n) ⊎ (m ≤ n) = omega in
+  elim cases [
+    | inl e ↦ let fe : f (suc n) ≡ true = rw (sym e) h in rw fe (grind_qf)
+    | inr l ↦ let r : any_up_to n f ≡ true = any_some n m f l h in rw r refl
+  ]
+
+pub any_witness : (n : ℕ) (f : ℕ → Bool) → any_up_to n f ≡ true → (m : ℕ) × (m ≤ n) × (f m ≡ true)
+any_witness zero f h = (0, omega, h)
+any_witness (suc n) f h = go (any_up_to n f) refl (any_witness n f)
+  where
+    go : (b : Bool) → any_up_to n f ≡ b → (any_up_to n f ≡ true → (m : ℕ) × (m ≤ n) × (f m ≡ true))
+        → (m : ℕ) × (m ≤ suc n) × (f m ≡ true)
+    go true e ih = let w = ih e in (w.0, omega, w.2)
+    go false e ih = (suc n, omega, subst (λ b. (b || f (suc n)) ≡ true) e h)
+
+-- At most one place can make `f` true
+pub any_single : (n j : ℕ) (f : ℕ → Bool) → ((m : ℕ) → m ≤ n → (m ≡ j → ⊥) → f m ≡ false)
+    → any_up_to n f ≡ (leb j n && f j)
+any_single n j f only =
+  bool_ext (any_up_to n f) (leb j n && f j)
+    (λ h. let w = any_witness n f h in
+          let cases : (w.0 ≡ j) ⊎ (w.0 ≡ j → ⊥) = omega in
+          elim cases [
+            | inl e ↦ let fj : f j ≡ true = rw (sym e) w.2 in
+                      let lj : leb j n ≡ true = grind (w.1, e) in rw (lj, fj) refl
+            | inr ne ↦ absurd (cc (w.2, only w.0 w.1 ne))
+          ])
+    (λ h. let p = and_true (leb j n) (f j) h in any_some n j f (grind p.0) p.1)
+
+-- When every true place makes `c` true, and the first place gives `c`
+pub any_first : (n : ℕ) (c : Bool) (f : ℕ → Bool) → f 0 ≡ c → ((m : ℕ) → f m ≡ true → c ≡ true) → any_up_to n f ≡ c
+any_first n c f first most =
+  bool_ext (any_up_to n f) c
+    (λ h. let w = any_witness n f h in most w.0 w.2)
+    (λ h. any_some n 0 f omega (first ∙ h))
+
+-- ---- Tokens of one byte
+
+pub single_piece : (ci sep : Bool) (t : Tok) → single t ≡ true → (a : List ℕ) → piece ci sep t a ≡ one ci sep t a
+single_piece ci sep (Byte c) h a = refl
+single_piece ci sep Any h a = refl
+single_piece ci sep (Class negated ranges) h a = refl
+single_piece ci sep Star h a = absurd (cc h)
+single_piece ci sep RecPrefix h a = absurd (cc h)
+single_piece ci sep RecSuffix h a = absurd (cc h)
+single_piece ci sep RecAny h a = absurd (cc h)
+single_piece ci sep All h a = absurd (cc h)
+
+mod _ (ci sep : Bool) (s : List ℕ) where
+
+  -- A token of one byte, then the others
+  pub byte_step : (t : Tok) (ts : List Tok) (i : ℕ) → single t ≡ true
+      → matches ci sep (t ∷ ts) s i
+        ≡ (ltb i (length s) && (byte_ok ci sep t (get_or s i 0) && matches ci sep ts s (suc i)))
+  byte_step t ts i st =
+    let same = single_piece ci sep t st in
+    let cases : (i < length s) ⊎ (length s ≤ i) = omega in
+    elim cases [
+      | inl lt ↦
+          let d : ℕ = length s - suc i in
+          let e1 : length s - i ≡ suc d = omega in
+          let f : ℕ → Bool = λ m. piece ci sep t (slice s i m) && matches ci sep ts s (i + m) in
+          let g : ℕ → Bool = λ m. f (suc m) in
+          let gm : (m : ℕ) → m ≤ d
+                → g m ≡ ((byte_ok ci sep t (get_or s i 0) && eqb m 0) && matches ci sep ts s (i + suc m)) =
+              λ m le. let l : length (slice s (suc i) m) ≡ m = length_slice s (suc i) m omega in
+                      rw (slice_cons s i m lt, same (get_or s i 0 ∷ slice s (suc i) m), l) refl in
+          let rest : any_up_to d g ≡ g 0 =
+              any_zero d g (λ m p q. let z : eqb m 0 ≡ false = grind in rw (gm m q, z) (grind_qf)) in
+          let f0 : f 0 ≡ false =
+              let l0 : slice s i 0 ≡ [] = refl in rw (l0, same []) refl in
+          let e2 : i + suc 0 ≡ suc i = omega in
+          let lt_true : ltb i (length s) ≡ true = grind in
+          ap (λ n. any_up_to n f) e1 ∙ any_shift d f ∙ rw (f0, rest, gm 0 omega, e2, lt_true) (grind_qf)
+      | inr ge ↦
+          let e1 : length s - i ≡ 0 = omega in
+          let l0 : slice s i 0 ≡ [] = refl in
+          let lf : ltb i (length s) ≡ false = grind in
+          ap (λ n. any_up_to n (λ m. piece ci sep t (slice s i m) && matches ci sep ts s (i + m))) e1
+          ∙ rw (l0, same [], lf) refl
+    ]
+
+  -- One-byte tokens before others: they match at `i` exactly when each matches its byte
+  pub lit_append : (ts rest : List Tok) (i : ℕ) → lit ts ≡ true
+      → matches ci sep (ts ++ rest) s i ≡ (lit_eq ci sep ts s i && matches ci sep rest s (i + length ts))
+  lit_append [] rest i h = let e : i + 0 ≡ i = omega in rw e refl
+  lit_append (t ∷ ts) rest i h =
+    let p = and_true (single t) (lit ts) h in
+    let e : suc i + length ts ≡ i + suc (length ts) = omega in
+    byte_step t (ts ++ rest) i p.0 ∙ rw (lit_append ts rest (suc i) p.1, p.0, e) (grind_qf)
+
+  pub lit_only : (ts : List Tok) (i : ℕ) → lit ts ≡ true
+      → matches ci sep ts s i ≡ (lit_eq ci sep ts s i && eqb (i + length ts) (length s))
+  lit_only ts i h =
+    let e : ts ++ [] ≡ ts = std.List.append-nil ts in
+    ap (λ l. matches ci sep l s i) (sym e) ∙ lit_append ts [] i h
+
+  -- `/**` at the end: a `/` here
+  pub suffix_end : (i : ℕ) → matches ci sep [ RecSuffix ] s i ≡ (ltb i (length s) && eqb (get_or s i 0) 47)
+  suffix_end i =
+    let n : ℕ = length s - i in
+    let f : ℕ → Bool = λ m. starts_slash (slice s i m) && matches ci sep [] s (i + m) in
+    let only : (m : ℕ) → m ≤ n → (m ≡ n → ⊥) → f m ≡ false =
+        λ m le ne. let z : eqb (i + m) (length s) ≡ false = grind in rw z (grind_qf) in
+    let cases : (i < length s) ⊎ (length s ≤ i) = omega in
+    elim cases [
+      | inl lt ↦
+          let d : ℕ = length s - suc i in
+          let en : n ≡ suc d = omega in
+          let sl : slice s i n ≡ (get_or s i 0 ∷ slice s (suc i) d) = ap (λ m. slice s i m) en ∙ slice_cons s i d lt in
+          let full : eqb (i + n) (length s) ≡ true = grind in
+          let ln : leb n n ≡ true = grind in
+          let lt_true : ltb i (length s) ≡ true = grind in
+          any_single n n f only ∙ rw (ln, sl, full, lt_true) (grind_qf)
+      | inr ge ↦
+          let en : n ≡ 0 = omega in
+          let lf : ltb i (length s) ≡ false = grind in
+          ap (λ k. any_up_to k f) en ∙ rw lf (grind_qf)
+    ]
+
+  -- With one-byte tokens only after it, where the later tokens have to start
+  pub lit_end : (ts : List Tok) (i m : ℕ) → lit ts ≡ true → (m ≡ length s - length ts - i → ⊥)
+      → i + m ≤ length s → matches ci sep ts s (i + m) ≡ false
+  lit_end ts i m h ne le =
+    let z : eqb (i + m + length ts) (length s) ≡ false = grind in
+    lit_only ts (i + m) h ∙ rw z (grind_qf)
+
+-- `*` without `literal_separator` allows every byte
+pub all_free : (a : List ℕ) → all_allowed false a ≡ true
+all_free [] = refl
+all_free (b ∷ rest) = rw (all_free rest) (grind_qf)
+
+mod _ (ci : Bool) (s : List ℕ) where
+
+  -- `*` and then one-byte tokens: they match at the end
+  pub star_lit : (ts : List Tok) (i : ℕ) → lit ts ≡ true
+      → matches ci false (Star ∷ ts) s i
+        ≡ (leb (i + length ts) (length s) && lit_eq ci false ts s (length s - length ts))
+  star_lit ts i h =
+    let n : ℕ = length s - i in
+    let j : ℕ = length s - length ts - i in
+    let f : ℕ → Bool = λ m. all_allowed false (slice s i m) && matches ci false ts s (i + m) in
+    let only : (m : ℕ) → m ≤ n → (m ≡ j → ⊥) → f m ≡ false =
+        λ m le ne. rw (lit_end ci false s ts i m h ne omega) (grind_qf) in
+    let at : f j ≡ (lit_eq ci false ts s (i + j) && eqb (i + j + length ts) (length s)) =
+        rw (all_free (slice s i j), lit_only ci false s ts (i + j) h) (grind_qf) in
+    let cases : (i + length ts ≤ length s) ⊎ (length s < i + length ts) = omega in
+    any_single n j f only ∙
+    elim cases [
+      | inl le ↦
+          let e : i + j ≡ length s - length ts = omega in
+          let a : leb j n ≡ true = grind in
+          let b : eqb (i + j + length ts) (length s) ≡ true = grind in
+          let c : leb (i + length ts) (length s) ≡ true = grind in
+          rw (at, a, b, e, c) (grind_qf)
+      | inr gt ↦
+          let b : eqb (i + j + length ts) (length s) ≡ false = grind in
+          let c : leb (i + length ts) (length s) ≡ false = grind in
+          rw (at, b, c) (grind_qf)
+    ]
+
+-- ---- The strategies
+
+mod _ (ci : Bool) (s : List ℕ) where
+
+  -- `a*b`, `*.rs`, `dir/*`, without `literal_separator`
+  pub plan_star : (pre post : List Tok) → lit pre ≡ true → lit post ≡ true
+      → matches ci false (pre ++ (Star ∷ post)) s 0
+        ≡ (lit_eq ci false pre s 0
+           && (leb (length pre + length post) (length s) && lit_eq ci false post s (length s - length post)))
+  plan_star pre post a b =
+    let e : 0 + length pre ≡ length pre = omega in
+    lit_append ci false s pre (Star ∷ post) 0 a ∙ rw (e, star_lit ci s post (length pre) b) refl
+
+  -- `**/*.rs`, without `literal_separator`
+  pub plan_ext : (post : List Tok) → lit post ≡ true
+      → matches ci false (RecPrefix ∷ (Star ∷ post)) s 0
+        ≡ (leb (length post) (length s) && lit_eq ci false post s (length s - length post))
+  plan_ext post b =
+    let c : Bool = leb (length post) (length s) && lit_eq ci false post s (length s - length post) in
+    let f : ℕ → Bool = λ m. piece ci false RecPrefix (slice s 0 m) && matches ci false (Star ∷ post) s (0 + m) in
+    let first : f 0 ≡ c =
+        let e : 0 + 0 ≡ 0 = refl in
+        rw (star_lit ci s post 0 b) (let z : 0 + length post ≡ length post = omega in rw z (grind_qf)) in
+    let most : (m : ℕ) → f m ≡ true → c ≡ true =
+        λ m h. let p = and_true (piece ci false RecPrefix (slice s 0 m)) (matches ci false (Star ∷ post) s (0 + m)) h in
+               let q = and_true (leb (0 + m + length post) (length s))
+                   (lit_eq ci false post s (length s - length post)) (sym (star_lit ci s post (0 + m) b) ∙ p.1) in
+               let l : leb (length post) (length s) ≡ true = grind (q.0) in
+               rw (l, q.1) refl in
+    any_first (length s - 0) c f first most
+
+mod _ (ci sep : Bool) (s : List ℕ) where
+
+  -- A literal path, or `?akefile`
+  pub plan_lit : (ts : List Tok) → lit ts ≡ true
+      → matches ci sep ts s 0 ≡ (lit_eq ci sep ts s 0 && eqb (length ts) (length s))
+  plan_lit ts h = let e : 0 + length ts ≡ length ts = omega in rw (← e) (lit_only ci sep s ts 0 h)
+
+  -- `dir/**`
+  pub plan_rsuf : (pre : List Tok) → lit pre ≡ true
+      → matches ci sep (pre ++ [ RecSuffix ]) s 0
+        ≡ (lit_eq ci sep pre s 0 && (ltb (length pre) (length s) && eqb (get_or s (length pre) 0) 47))
+  plan_rsuf pre h =
+    let e : 0 + length pre ≡ length pre = omega in
+    lit_append ci sep s pre [ RecSuffix ] 0 h ∙ rw (e, suffix_end ci sep s (length pre)) refl
+
+  -- What `**/` matches at the start: nothing, or bytes that end in `/`
+  pub prefix_at : (j : ℕ) → j ≤ length s
+      → piece ci sep RecPrefix (slice s 0 j) ≡ (eqb j 0 || eqb (get_or s (j - 1) 0) 47)
+  prefix_at zero h = refl
+  prefix_at (suc k) h =
+    let l : length (slice s 0 (suc k)) ≡ suc k = length_slice s 0 (suc k) omega in
+    let w : ends_slash (slice s 0 (suc k)) ≡ eqb (get_or s (0 + k) 0) 47 = ends_slash_slice k s 0 omega in
+    let e2 : 0 + k ≡ suc k - 1 = omega in
+    let z : eqb (suc k) 0 ≡ false = grind in
+    rw (l, z) (w ∙ ap (λ i. eqb (get_or s i 0) 47) e2)
+
+  -- `**/name`: the name at the end, after a `/` or as the whole path
+  pub plan_base : (post : List Tok) → lit post ≡ true
+      → matches ci sep (RecPrefix ∷ post) s 0
+        ≡ (leb (length post) (length s)
+           && ((eqb (length s - length post) 0 || eqb (get_or s (length s - length post - 1) 0) 47)
+               && lit_eq ci sep post s (length s - length post)))
+  plan_base post h =
+    let n : ℕ = length s - 0 in
+    let j : ℕ = length s - length post - 0 in
+    let f : ℕ → Bool = λ m. piece ci sep RecPrefix (slice s 0 m) && matches ci sep post s (0 + m) in
+    let only : (m : ℕ) → m ≤ n → (m ≡ j → ⊥) → f m ≡ false =
+        λ m le ne. rw (lit_end ci sep s post 0 m h ne omega) (grind_qf) in
+    let at : f j ≡ (piece ci sep RecPrefix (slice s 0 j)
+                    && (lit_eq ci sep post s (0 + j) && eqb (0 + j + length post) (length s))) =
+        rw (lit_only ci sep s post (0 + j) h) refl in
+    let cases : (length post ≤ length s) ⊎ (length s < length post) = omega in
+    any_single n j f only ∙
+    elim cases [
+      | inl le ↦
+          let e0 : 0 + j ≡ length s - length post = omega in
+          let a : leb j n ≡ true = grind in
+          let b : eqb (0 + j + length post) (length s) ≡ true = grind in
+          let c : leb (length post) (length s) ≡ true = grind in
+          let l : length (slice s 0 j) ≡ j = length_slice s 0 j omega in
+          let p : piece ci sep RecPrefix (slice s 0 j) ≡ (eqb j 0 || eqb (get_or s (j - 1) 0) 47) =
+              prefix_at j omega in
+          let e1 : j ≡ length s - length post = omega in
+          rw (at, a, b, e0, c, p, e1) (grind_qf)
+      | inr gt ↦
+          let b : eqb (0 + j + length post) (length s) ≡ false = grind in
+          let c : leb (length post) (length s) ≡ false = grind in
+          rw (at, b, c) (grind_qf)
+    ]
+
+-- ---- Lists
+
+pub lit_app : (xs ys : List Tok) → lit (xs ++ ys) ≡ (lit xs && lit ys)
+lit_app [] ys = refl
+lit_app (x ∷ xs) ys = rw (lit_app xs ys) (and_assoc_b (single x) (lit xs) (lit ys))
+  where
+    and_assoc_b : (a b c : Bool) → (a && (b && c)) ≡ ((a && b) && c)
+    and_assoc_b true b c = refl
+    and_assoc_b false b c = refl
+
+pub split_at {ℓ} : {A : Type ℓ} (xs : List A) (a : ℕ) (x : A) → get_elem? xs a ≡ Some x
+    → xs ≡ (take a xs ++ (x ∷ drop (suc a) xs))
+split_at [] a x h = absurd (cc h)
+split_at (y ∷ ys) zero x h = let e : y ≡ x = cc h in ap (λ z. z ∷ ys) e
+split_at (y ∷ ys) (suc a) x h = ap (λ l. y ∷ l) (split_at ys a x h)
+
+pub take_snoc {ℓ} : {A : Type ℓ} (xs : List A) (a : ℕ) (x : A) → get_elem? xs a ≡ Some x
+    → take (suc a) xs ≡ (take a xs ++ [ x ])
+take_snoc [] a x h = absurd (cc h)
+take_snoc (y ∷ ys) zero x h = let e : y ≡ x = cc h in ap (λ z. z ∷ []) e
+take_snoc (y ∷ ys) (suc a) x h = ap (λ l. y ∷ l) (take_snoc ys a x h)
+
+pub lit_next : (xs : List Tok) (a : ℕ) (x : Tok) → get_elem? xs a ≡ Some x → single x ≡ true
+    → lit (take a xs) ≡ true → lit (take (suc a) xs) ≡ true
+lit_next xs a x h s l = rw (take_snoc xs a x h, lit_app (take a xs) [ x ], l, s) refl
+
+pub drop_all {ℓ} : {A : Type ℓ} (xs : List A) (n : ℕ) → length xs ≤ n → drop n xs ≡ []
+drop_all [] zero h = refl
+drop_all [] (suc n) h = refl
+drop_all (y ∷ ys) zero h = absurd omega
+drop_all (y ∷ ys) (suc n) h = drop_all ys n omega
+
+pub dec_last : (xs : List Tok) (x : Tok) → 0 < length xs → get_elem? xs (length xs - 1) ≡ Some x
+    → xs ≡ (take (length xs - 1) xs ++ [ x ])
+dec_last xs x p h =
+  let e : suc (length xs - 1) ≡ length xs = omega in
+  split_at xs (length xs - 1) x h ∙ rw (e, drop_all xs (length xs) omega) refl
+
+pub dec_first : (xs : List Tok) (x : Tok) → get_elem? xs 0 ≡ Some x → xs ≡ (x ∷ drop 1 xs)
+dec_first [] x h = absurd (cc h)
+dec_first (y ∷ ys) x h = let e : y ≡ x = cc h in ap (λ z. z ∷ ys) e
+
+pub dec_two : (xs : List Tok) (x y : Tok) → get_elem? xs 0 ≡ Some x → get_elem? xs 1 ≡ Some y
+    → xs ≡ (x ∷ (y ∷ drop 2 xs))
+dec_two [] x y h k = absurd (cc h)
+dec_two (a ∷ []) x y h k = absurd (cc k)
+dec_two (a ∷ (b ∷ rest)) x y h k =
+  let e1 : a ≡ x = cc h in
+  let e2 : b ≡ y = cc k in
+  rw (e1, e2) refl
+
+-- ---- What a general sequence needs
+
+-- One-byte tokens at the start have to match there
+pub need_prefix : (ci sep : Bool) (s : List ℕ) (pre rest : List Tok) → lit pre ≡ true
+    → matches ci sep (pre ++ rest) s 0 ≡ true → lit_eq ci sep pre s 0 ≡ true
+need_prefix ci sep s pre rest h m = (and_true _ _ (sym (lit_append ci sep s pre rest 0 h) ∙ m)).0
+
+-- One-byte tokens anywhere have to match somewhere
+pub need_inside : (ci sep : Bool) (s : List ℕ) (pre mid post : List Tok) (i : ℕ) → lit mid ≡ true
+    → matches ci sep (pre ++ (mid ++ post)) s i ≡ true → (p : ℕ) × (lit_eq ci sep mid s p ≡ true)
+need_inside ci sep s [] mid post i h m = (i, (and_true _ _ (sym (lit_append ci sep s mid post i h) ∙ m)).0)
+need_inside ci sep s (t ∷ pre) mid post i h m =
+  let w = any_witness (length s - i)
+      (λ k. piece ci sep t (slice s i k) && matches ci sep (pre ++ (mid ++ post)) s (i + k)) m in
+  need_inside ci sep s pre mid post (i + w.0) h (and_true _ _ w.2).1
+
+pub lit_eq_lt : (ci sep : Bool) (s : List ℕ) (t : Tok) (ts : List Tok) (p : ℕ)
+    → lit_eq ci sep (t ∷ ts) s p ≡ true → p < length s
+lit_eq_lt ci sep s t ts p h =
+  let a = and_true (single t) (ltb p (length s) && (byte_ok ci sep t (get_or s p 0) && lit_eq ci sep ts s (suc p))) h in
+  let b = and_true (ltb p (length s)) (byte_ok ci sep t (get_or s p 0) && lit_eq ci sep ts s (suc p)) a.1 in
+  grind (b.0)
+
+pub split3 {ℓ} : {A : Type ℓ} (xs : List A) (q m : ℕ)
+    → xs ≡ (take q xs ++ (take m (drop q xs) ++ drop m (drop q xs)))
+split3 xs q m =
+  sym (take-append-drop q xs) ∙ ap (λ l. take q xs ++ l) (sym (take-append-drop m (drop q xs)))
+
+pub lit_eq_pos : (ci sep : Bool) (s : List ℕ) (ts : List Tok) (p : ℕ) → 0 < length ts
+    → lit_eq ci sep ts s p ≡ true → p ≤ length s
+lit_eq_pos ci sep s [] p h e = absurd omega
+lit_eq_pos ci sep s (t ∷ ts) p h e = let l = lit_eq_lt ci sep s t ts p e in omega
+
+pub not_true : (b : Bool) → (b ≡ true → ⊥) → false ≡ b
+not_true true h = absurd (h refl)
+not_true false h = refl

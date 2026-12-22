@@ -1,0 +1,532 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+pub mod Fast
+pub mod Index
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.globset.crate.needs use matcher-step-loop-k-preserved-goal, matcher-matches_seq-loop-k-preserved-goal,
+    matcher-matches_seq-loop-j-preserved-goal, matcher-matches_seq-returns-goal,
+    set-impl-GlobSet-matches_bytes-loop-i-preserved-goal
+from Rattle.globset.crate.proofs.Index use mem_push, mem_last, bucket_keep, bucket_hit, ends_at, some_snoc, IdxUpTo,
+    ends_last
+from Rattle.globset.crate.needs use set-last_byte_of-returns-goal, set-impl-GlobSet-hits-loop-i-preserved-goal,
+    set-impl-GlobSet-hits-loop-j-preserved-goal, set-impl-GlobSet-hits-loop-_round-preserved-goal,
+    set-impl-GlobSet-hits-returns-goal, set-index-loop-k-preserved-goal, set-index-loop-i-preserved-goal,
+    set-index-returns-goal
+from Rattle.globset.crate.proofs.Index use seq_step, idx_grows, idx_next, idx_all, placed_rest, grows_rest, Placed
+from Rattle.globset.specs use ends_byte, some_matches, mem
+from native.List use take-length
+from Rattle.globset.crate.proofs.Index use Sound, Complete, all_false_push, row_step, row_done, row_found,
+    complete_keep, complete_done
+from Rattle.globset.specs use Indexed, last_byte, glob_matches
+from std.Path use subst
+from native.List use get_elem?-eq-none, get_or-eq_default, set
+from Rattle.globset.crate.proofs.Fast use lit_next, plan_lit, plan_rsuf, plan_base, plan_ext, plan_star, dec_last,
+    dec_first, dec_two, split_at, need_prefix, need_inside, lit_eq_pos, not_true, split3
+from Rattle.globset.crate.needs use matcher-general-returns-then-not-lit_eq-goal, matcher-general-returns-then-not-occurs-goal
+from native.List use take-append-drop
+from Rattle.globset.crate.needs use matcher-fast-returns-then-is_lit-goal, matcher-fast-returns-then-is_lit-2-goal,
+    matcher-fast-returns-then-is_lit-3-goal, matcher-fast-returns-then-is_lit-4-goal, matcher-fast-returns-then-is_lit-5-goal
+from Rattle.globset.specs use lit, lit_eq
+from RattleGenerated.Prelude use Some, true, ⊤, false
+from Rattle.globset.types use Star, RecPrefix, RecSuffix
+from native.List use take, get_elem?, drop, length, lengths
+from Rattle.globset.specs use matches
+from Rattle.globset.crate.proofs.Steps use after_end, later_end, later_step, slash_end, slash_step, slash_later, later_ok,
+    step_value_after, after_matches
+from Rattle.globset.specs use after, glob_matches, matches, matching, piece, step_value
+from RattleGenerated.Prelude use [], ◌&&◌, ◌||◌, cond
+from native.List use drop, drop-eq-get_or-cons, elements, get_elem?-eq-get_or, get_or, length, lengths
+from std.List use append-nil, append_assoc, ◌++◌, ◌∷◌, List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, false
+from native.Bool use eqb
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, get_elem?-eq-get_or, lit_next, mem_push, mem_last,
+    bucket_keep, bucket_hit)
+
+-- ---- The matcher
+
+pub matcher-step-loop-k-preserved {𝓁} : matcher-step-loop-k-preserved-goal {𝓁}
+matcher-step-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let s = known.args.path.now in
+  let ok = known.args.ok.now in
+  let ci = known.args.ci in
+  let sep = known.args.sep in
+  let t = known.args.t.now in
+  let k = known.loop-k.k in
+  let n = known.len-n.result in
+  let len : n ≡ length s = known.len-n.ensures.value in
+  let req : length ok ≡ length s + 1 = known.requires in
+  let test : k ≤ n = known.loop-k-test.is in
+  let hk : k < length ok = omega in
+  let here_is : get_or ok k false ≡ known.element-ok.value =
+      cc (known.element-ok.is, get_elem?-eq-get_or ok false hk) in
+  let facts : (known.if-k-eq0.v ≡ after ci sep t ok s (n - k))
+      × (known.if-k-eq0.slash ≡ slash_later ok s (n - k)) × (known.if-k-eq0.some ≡ later_ok ok s (n - k)) =
+    elim known.if-k-eq0.branch [
+      inl way ↦
+        let k0 : k ≡ 0 = way.if-k-eq0.is in
+        let e : length s ≡ n - k = omega in
+        let here0 : get_or ok 0 false ≡ known.element-ok.value = ap (λ j. get_or ok j false) (sym k0) ∙ here_is in
+        ( way.v-is ∙ way.end_value-v.ensures.value ∙ ap (λ x. piece ci sep t [] && x) (sym here0)
+            ∙ sym (after_end ci sep ok s t) ∙ ap (λ i. after ci sep t ok s i) e,
+          way.slash-is ∙ inv.5 ∙ slash_end ci sep ok s (n + 1 - k) omega ∙ sym (slash_end ci sep ok s (n - k) omega),
+          way.some-is ∙ inv.6 ∙ later_end ci sep ok s (n + 1 - k) omega ∙ sym (later_end ci sep ok s (n - k) omega) )
+    | inr way ↦
+        let i : ℕ = n - k in
+        let hi : i < length s = omega (way.if-k-eq0.is) in
+        let hk1 : k - 1 < length ok = omega in
+        let hk2 : k - 1 < length known.loop-k.new = omega (inv.3, way.if-k-eq0.is) in
+        let b_is : get_or s i 0 ≡ way.element-path.value = cc (way.element-path.is, get_elem?-eq-get_or s 0 hi) in
+        let ei : length s - i ≡ k = omega (way.if-k-eq0.is) in
+        let esi : length s - suc i ≡ k - 1 = omega (way.if-k-eq0.is) in
+        let eb : n - (k - 1) ≡ suc i = omega (way.if-k-eq0.is) in
+        let eo : n + 1 - k ≡ suc i = omega (way.if-k-eq0.is) in
+        let next_is : get_or ok (length s - suc i) false ≡ way.element-ok-2.value =
+            ap (λ j. get_or ok j false) esi ∙ cc (way.element-ok-2.is, get_elem?-eq-get_or ok false hk1) in
+        let here_i : get_or ok (length s - i) false ≡ known.element-ok.value = ap (λ j. get_or ok j false) ei ∙ here_is in
+        let before_is : get_or known.loop-k.new (k - 1) false ≡ way.element-value.value =
+            cc (way.element-value.is, way.deref-before.ensures.value, get_elem?-eq-get_or known.loop-k.new false hk2) in
+        let before_after : way.element-value.value ≡ after ci sep t ok s (suc i) =
+            sym before_is ∙ inv.4 (k - 1) omega ∙ ap (λ j. after ci sep t ok s j) eb in
+        let old_slash : known.loop-k.slash ≡ slash_later ok s (suc i) = inv.5 ∙ ap (λ j. slash_later ok s j) eo in
+        let old_some : known.loop-k.some ≡ later_ok ok s (suc i) = inv.6 ∙ ap (λ j. later_ok ok s j) eo in
+        let slash_new : way.slash_update-slash.result ≡ slash_later ok s i =
+            way.slash_update-slash.ensures.value ∙ rw (sym b_is, sym next_is, old_slash) (sym (slash_step ci sep ok s i hi)) in
+        let some_new : way.either-some.result ≡ later_ok ok s i =
+            way.either-some.ensures.value ∙ rw (sym next_is, old_some) (sym (later_step ci sep ok s i hi)) in
+        ( way.v-is ∙ way.value-v.ensures.value
+            ∙ ap (λ b. step_value ci sep t known.element-ok.value way.element-ok-2.value way.element-value.value b
+                         way.slash_update-slash.result way.either-some.result) (sym b_is)
+            ∙ step_value_after ci sep ok s t i known.element-ok.value way.element-ok-2.value way.element-value.value
+                way.slash_update-slash.result way.either-some.result hi (sym here_i) (sym next_is) before_after slash_new some_new,
+          way.slash-is ∙ slash_new,
+          way.some-is ∙ some_new )
+    ] in
+  let push : known.borrow-push.new ≡ known.loop-k.new ++ [ known.if-k-eq0.v ] = known.push.ensures.value in
+  let k1 : known.k.result ≡ k + 1 = known.k.is in
+  let en : n - k ≡ n + 1 - known.k.result = omega in
+  ( omega, inv.1, inv.2, grind (lengths, push, inv.3, k1),
+    λ j lt.
+      let cases : (j < k) ⊎ (j ≡ k) = omega in
+      elim cases [
+        inl a ↦ grind (elements, lengths, push, inv.3, inv.4 j a)
+      | inr a ↦ grind (elements, lengths, push, inv.3, facts.0, a)
+      ],
+    facts.1 ∙ ap (λ j. slash_later ok s j) en,
+    facts.2 ∙ ap (λ j. later_ok ok s j) en )
+
+pub matcher-matches_seq-loop-k-preserved {𝓁} : matcher-matches_seq-loop-k-preserved-goal {𝓁}
+matcher-matches_seq-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let k = known.loop-k.k in
+  let push : known.borrow-push.new ≡ known.loop-k.ok ++ [ eqb k 0 ] = known.push.ensures.value in
+  let k1 : known.k.result ≡ k + 1 = known.k.is in
+  ( omega, inv.1, grind (lengths, push, inv.2, k1),
+    λ j lt.
+      let cases : (j < k) ⊎ (j ≡ k) = omega in
+      elim cases [
+        inl a ↦ grind (elements, lengths, push, inv.2, inv.3 j a)
+      | inr a ↦ grind (elements, lengths, push, inv.2, a)
+      ] )
+
+pub matcher-matches_seq-loop-j-preserved {𝓁} : matcher-matches_seq-loop-j-preserved-goal {𝓁}
+matcher-matches_seq-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let st = known.step-ok.ensures in
+  let ci = known.args.ci in
+  let sep = known.args.sep in
+  let seq = known.args.seq.now in
+  let s = known.args.path.now in
+  let n = known.len-n.result in
+  let jj = known.j.result in
+  let v = known.element-seq.value in
+  let okl = known.deref.result.now in
+  let same : okl ≡ known.loop-j.ok = known.deref.ensures.value in
+  let hj : jj < length seq = omega (inv.0, known.j.is, known.loop-j-test.is) in
+  let g : get_or seq jj v ≡ v = cc (known.element-seq.is, get_elem?-eq-get_or seq v hj) in
+  let e : suc jj ≡ known.loop-j.j = omega (known.j.is, known.loop-j-test.is) in
+  let d_is : drop jj seq ≡ (v ∷ drop known.loop-j.j seq) =
+      drop-eq-get_or-cons seq jj v hj ∙ ap (λ x. x ∷ drop (suc jj) seq) g ∙ ap (λ m. v ∷ drop m seq) e in
+  let len : n ≡ length s = inv.1 in
+  let hk : (k : ℕ) → k ≤ length s → get_or okl k false ≡ matches ci sep (drop known.loop-j.j seq) s (length s - k) =
+      λ k le. ap (λ l. get_or l k false) same ∙ inv.3 k omega ∙ ap (λ i. matches ci sep (drop known.loop-j.j seq) s (i - k)) len in
+  ( omega, inv.1, st.size ∙ ap (λ m. m + 1) (sym len),
+    λ k le.
+      st.value k omega
+      ∙ after_matches ci sep okl s v (drop known.loop-j.j seq) (length s - k) omega hk
+      ∙ ap (λ l. matches ci sep l s (length s - k)) (sym d_is)
+      ∙ ap (λ i. matches ci sep (drop jj seq) s (i - k)) (sym len) )
+
+pub matcher-matches_seq-returns {𝓁} : matcher-matches_seq-returns-goal {𝓁}
+matcher-matches_seq-returns known =
+  let inv = known.loop-j.invariant in
+  let ok = known.loop-j.ok in
+  let n = known.len-n.result in
+  let seq = known.args.seq.now in
+  let j0 : known.loop-j.j ≡ 0 = omega (known.loop-j-test.is) in
+  let hn : n < length ok = omega (inv.2) in
+  let val : get_or ok n false ≡ known.element-value.value =
+      cc (known.element-value.is, known.deref-2.ensures.value, get_elem?-eq-get_or ok false hn) in
+  let e : n - n ≡ 0 = omega in
+  sym val ∙ inv.3 n omega
+  ∙ ap (λ i. matches known.args.ci known.args.sep (drop known.loop-j.j seq) known.args.path.now i) e
+  ∙ ap (λ m. matches known.args.ci known.args.sep (drop m seq) known.args.path.now 0) j0
+
+-- ---- Sets
+
+pub set-impl-GlobSet-matches_bytes-loop-i-preserved {𝓁} : set-impl-GlobSet-matches_bytes-loop-i-preserved-goal {𝓁}
+set-impl-GlobSet-matches_bytes-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let gs = known.args.self.now.globs in
+  let s = known.args.path.now in
+  let i = known.loop-i.i in
+  let out = known.loop-i.out in
+  let g = known.element-value.value in
+  let same : known.deref-2.result.now ≡ gs = known.deref-2.ensures.value in
+  let hi : i < length gs = omega (inv.1, known.loop-i-test.is) in
+  let get : get_or gs i g ≡ g = cc (known.element-value.is, same, get_elem?-eq-get_or gs g hi) in
+  let d : drop i gs ≡ (g ∷ drop (suc i) gs) = drop-eq-get_or-cons gs i g hi ∙ ap (λ x. x ∷ drop (suc i) gs) get in
+  let e : known.i.result ≡ suc i = omega (known.i.is) in
+  let rest = matching (drop (suc i) gs) s (suc i) in
+  let m : matching (drop i gs) s i ≡ (cond (glob_matches g s) [ i ] [] ++ rest) = ap (λ l. matching l s i) d in
+  let gm : glob_matches g s ≡ known.read_hit.result = sym known.read_hit.ensures.value in
+  let shift : (o : List ℕ) → (o ++ matching (drop known.i.result gs) s known.i.result) ≡ (o ++ rest) =
+      λ o. ap (λ j. o ++ matching (drop j gs) s j) e in
+  ( omega (known.i.is, known.loop-i-test.is), inv.1,
+    elim known.if-read_hit.branch [
+      inl way ↦
+        let m2 : matching (drop i gs) s i ≡ (i ∷ rest) =
+            m ∙ ap (λ b. cond b [ i ] [] ++ rest) (gm ∙ way.if-read_hit.is) in
+        ap (λ o. o ++ matching (drop known.i.result gs) s known.i.result) (way.out-is ∙ way.push.ensures.value)
+        ∙ shift (out ++ [ i ]) ∙ grind (append_assoc) ∙ ap (λ x. out ++ x) (sym m2) ∙ inv.2
+    | inr way ↦
+        let m3 : matching (drop i gs) s i ≡ rest =
+            m ∙ ap (λ b. cond b [ i ] [] ++ rest) (gm ∙ way.if-read_hit.is) in
+        ap (λ o. o ++ matching (drop known.i.result gs) s known.i.result) way.out-is
+        ∙ shift out ∙ ap (λ x. out ++ x) (sym m3) ∙ inv.2
+    ], inv.3, inv.4 )
+
+-- ---- The strategies
+
+pub matcher-fast-returns-then-is_lit {𝓁} : matcher-fast-returns-then-is_lit-goal {𝓁}
+matcher-fast-returns-then-is_lit known b e =
+  let seq = known.args.seq.now in
+  let lt : lit seq ≡ true = sym known.is_lit.ensures.value ∙ known.if-is_lit.is in
+  let v : b ≡ known.test_lit.result = cc e in
+  v ∙ known.test_lit.ensures.value ∙ sym (plan_lit known.args.ci known.args.sep known.args.path.now seq lt)
+
+pub matcher-fast-returns-then-is_lit-2 {𝓁} : matcher-fast-returns-then-is_lit-2-goal {𝓁}
+matcher-fast-returns-then-is_lit-2 known b e =
+  let seq = known.args.seq.now in
+  let n = known.len-n.result in
+  let ln : n ≡ length seq = known.len-n.ensures.value in
+  let pre = known.index-then-is_lit.result.now in
+  let p1 : pre ≡ take (n - 1) seq = known.index-then-is_lit.ensures.value in
+  let p0 : known.index.result.now ≡ take (n - 1) seq = known.index.ensures.value in
+  let lp : lit pre ≡ true =
+      ap lit (p1 ∙ sym p0) ∙ sym known.is_lit-then-is_rec_suffix.ensures.value ∙ known.if-is_lit-then-is_rec_suffix.is in
+  let x : known.element-seq.value ≡ RecSuffix = known.is_rec_suffix.ensures.value known.if-is_rec_suffix.is in
+  let pos : 0 < length seq = omega (known.if-n-eq0.is, ln) in
+  let at : get_elem? seq (length seq - 1) ≡ Some RecSuffix =
+      rw (← ln, ← x) known.element-seq.is in
+  let dec : seq ≡ (pre ++ [ RecSuffix ]) = dec_last seq RecSuffix pos at ∙ rw (p1, ln) refl in
+  let v : b ≡ known.test_rsuf.result = cc e in
+  v ∙ known.test_rsuf.ensures.value ∙ sym (plan_rsuf known.args.ci known.args.sep known.args.path.now pre lp)
+  ∙ ap (λ l. matches known.args.ci known.args.sep l known.args.path.now 0) (sym dec)
+
+pub matcher-fast-returns-then-is_lit-3 {𝓁} : matcher-fast-returns-then-is_lit-3-goal {𝓁}
+matcher-fast-returns-then-is_lit-3 known b e =
+  let seq = known.args.seq.now in
+  let post = known.index-then-is_lit-2.result.now in
+  let p1 : post ≡ drop 1 seq = known.index-then-is_lit-2.ensures.value in
+  let p0 : known.index-then-is_rec_prefix.result.now ≡ drop 1 seq = known.index-then-is_rec_prefix.ensures.value in
+  let lp : lit post ≡ true =
+      ap lit (p1 ∙ sym p0) ∙ sym known.is_lit-then-is_rec_prefix.ensures.value ∙ known.if-is_lit-then-is_rec_prefix.is in
+  let x : known.element-seq-2.value ≡ RecPrefix = known.is_rec_prefix.ensures.value known.if-is_rec_prefix.is in
+  let at : get_elem? seq 0 ≡ Some RecPrefix = rw (← x) known.element-seq-2.is in
+  let dec : seq ≡ (RecPrefix ∷ post) = dec_first seq RecPrefix at ∙ rw p1 refl in
+  let v : b ≡ known.test_base.result = cc e in
+  v ∙ known.test_base.ensures.value ∙ sym (plan_base known.args.ci known.args.sep known.args.path.now post lp)
+  ∙ ap (λ l. matches known.args.ci known.args.sep l known.args.path.now 0) (sym dec)
+
+pub matcher-fast-returns-then-is_lit-4 {𝓁} : matcher-fast-returns-then-is_lit-4-goal {𝓁}
+matcher-fast-returns-then-is_lit-4 known b e =
+  let seq = known.args.seq.now in
+  let post = known.index-then-is_lit-3.result.now in
+  let p1 : post ≡ drop 2 seq = known.index-then-is_lit-3.ensures.value in
+  let p0 : known.index-then-is_star.result.now ≡ drop 2 seq = known.index-then-is_star.ensures.value in
+  let lp : lit post ≡ true =
+      ap lit (p1 ∙ sym p0) ∙ sym known.is_lit-then-is_star.ensures.value ∙ known.if-is_lit-then-is_star.is in
+  let x : known.element-seq-2.value ≡ RecPrefix = known.is_rec_prefix.ensures.value known.if-is_rec_prefix.is in
+  let y : known.element-seq-3.value ≡ Star = known.is_star.ensures.value known.if-is_star.is in
+  let at0 : get_elem? seq 0 ≡ Some RecPrefix = rw (← x) known.element-seq-2.is in
+  let at1 : get_elem? seq 1 ≡ Some Star = rw (← y) known.element-seq-3.is in
+  let dec : seq ≡ (RecPrefix ∷ (Star ∷ post)) = dec_two seq RecPrefix Star at0 at1 ∙ rw p1 refl in
+  let sf : known.args.sep ≡ false = known.if-not-sep.is in
+  let v : b ≡ known.test_ext.result = cc e in
+  v ∙ known.test_ext.ensures.value ∙ sym (plan_ext known.args.ci known.args.path.now post lp)
+  ∙ ap (λ l. matches known.args.ci false l known.args.path.now 0) (sym dec)
+  ∙ ap (λ q. matches known.args.ci q seq known.args.path.now 0) (sym sf)
+
+pub matcher-fast-returns-then-is_lit-5 {𝓁} : matcher-fast-returns-then-is_lit-5-goal {𝓁}
+matcher-fast-returns-then-is_lit-5 known b e =
+  let seq = known.args.seq.now in
+  let a = known.lit_len-a.result in
+  let pre = known.index-then-is_lit-4.result.now in
+  let post = known.index-then-is_lit-5.result.now in
+  let p1 : pre ≡ take a seq = known.index-then-is_lit-4.ensures.value in
+  let p2 : post ≡ drop (a + 1) seq = known.index-then-is_lit-5.ensures.value in
+  let p0 : known.index-then-is_star-2.result.now ≡ drop (a + 1) seq = known.index-then-is_star-2.ensures.value in
+  let lpre : lit pre ≡ true = ap lit p1 ∙ known.lit_len-a.ensures.value.1 in
+  let lpost : lit post ≡ true =
+      ap lit (p2 ∙ sym p0) ∙ sym known.is_lit-then-is_star-2.ensures.value ∙ known.if-is_lit-then-is_star-2.is in
+  let y : known.element-seq-3.value ≡ Star = known.is_star-then-a-n.ensures.value known.if-is_star-then-a-n.is in
+  let at : get_elem? seq a ≡ Some Star = rw (← y) known.element-seq-3.is in
+  let ea : suc a ≡ a + 1 = omega in
+  let dec : seq ≡ (pre ++ (Star ∷ post)) = split_at seq a Star at ∙ rw (ea, ← p1, ← p2) refl in
+  let sf : known.args.sep ≡ false = known.if-not-sep-2.is in
+  let v : b ≡ known.test_star.result = cc e in
+  v ∙ known.test_star.ensures.value ∙ sym (plan_star known.args.ci known.args.path.now pre post lpre lpost)
+  ∙ ap (λ l. matches known.args.ci false l known.args.path.now 0) (sym dec)
+  ∙ ap (λ q. matches known.args.ci q seq known.args.path.now 0) (sym sf)
+
+-- ---- What a general sequence needs
+
+pub matcher-general-returns-then-not-lit_eq {𝓁} : matcher-general-returns-then-not-lit_eq-goal {𝓁}
+matcher-general-returns-then-not-lit_eq known =
+  let ci = known.args.ci in
+  let sep = known.args.sep in
+  let s = known.args.path.now in
+  let seq = known.args.seq.now in
+  let a = known.lit_len-a.result in
+  let pre = known.index.result.now in
+  let p : pre ≡ take a seq = known.index.ensures.value in
+  let lp : lit pre ≡ true = ap lit p ∙ known.lit_len-a.ensures.value.1 in
+  let dec : seq ≡ (pre ++ drop a seq) = sym (take-append-drop a seq) ∙ ap (λ l. l ++ drop a seq) (sym p) in
+  not_true (matches ci sep seq s 0) (λ m.
+    let m2 : matches ci sep (pre ++ drop a seq) s 0 ≡ true = ap (λ l. matches ci sep l s 0) (sym dec) ∙ m in
+    let t : lit_eq ci sep pre s 0 ≡ true = need_prefix ci sep s pre (drop a seq) lp m2 in
+    absurd (cc (t, known.lit_eq.ensures.value, known.if-not-lit_eq.is)))
+
+pub matcher-general-returns-then-not-occurs {𝓁} : matcher-general-returns-then-not-occurs-goal {𝓁}
+matcher-general-returns-then-not-occurs known =
+  let ci = known.args.ci in
+  let sep = known.args.sep in
+  let s = known.args.path.now in
+  let seq = known.args.seq.now in
+  let q = known.next_run-run.result.0 in
+  let m = known.next_run-run.result.1 in
+  let ens = known.next_run-run.ensures.value in
+  let d = known.index-then-run-gt0.result.now in
+  let pd : d ≡ drop q seq = known.index-then-run-gt0.ensures.value in
+  let mid = known.index-then-run-gt0-2.result.now in
+  let pm : mid ≡ take m d = known.index-then-run-gt0-2.ensures.value in
+  let em : mid ≡ take m (drop q seq) = pm ∙ ap (λ l. take m l) pd in
+  let lm : lit mid ≡ true = ap lit em ∙ ens.2 in
+  let lenm : 0 < length mid = rw em (omega (ens.0, ens.1, known.if-run-gt0.is, lengths)) in
+  let dec : seq ≡ (take q seq ++ (mid ++ drop m (drop q seq))) =
+      split3 seq q m ∙ ap (λ x. take q seq ++ (x ++ drop m (drop q seq))) (sym em) in
+  not_true (matches ci sep seq s 0) (λ mt.
+    let m2 : matches ci sep (take q seq ++ (mid ++ drop m (drop q seq))) s 0 ≡ true =
+        ap (λ l. matches ci sep l s 0) (sym dec) ∙ mt in
+    let w = need_inside ci sep s (take q seq) mid (drop m (drop q seq)) 0 lm m2 in
+    let le : w.0 ≤ length s = lit_eq_pos ci sep s mid w.0 lenm w.1 in
+    absurd (cc (w.1, known.occurs.ensures.value known.if-not-occurs.is w.0 le)))
+
+-- ---- The index of a set
+
+pub set-last_byte_of-returns {𝓁} : set-last_byte_of-returns-goal {𝓁}
+set-last_byte_of-returns known =
+  let seq = known.args.seq.now in
+  let ln : known.len-n.result ≡ length seq = known.len-n.ensures.value in
+  let at : get_elem? seq (length seq - 1) ≡ Some known.element-seq.value = rw (← ln) known.element-seq.is in
+  known.tok_byte.ensures.value ∙ sym (ends_last seq known.element-seq.value at)
+
+pub set-impl-GlobSet-hits-loop-_round-preserved {𝓁} : set-impl-GlobSet-hits-loop-_round-preserved-goal {𝓁}
+set-impl-GlobSet-hits-loop-_round-preserved known =
+  let inv = known.loop-_round.invariant in
+  let hit = known.loop-_round.hit in
+  let e : known.borrow-push.new ≡ (hit ++ [ false ]) = known.push.ensures.value in
+  let r = known.loop-_round._round in
+  let lt : r < known.len-n.result = known.loop-_round-test.is in
+  let lr = known.len-n.range in
+  ( rw e (grind (lengths, inv.0, lt, lr)), rw e (all_false_push hit inv.1) )
+
+pub set-impl-GlobSet-hits-loop-i-preserved {𝓁} : set-impl-GlobSet-hits-loop-i-preserved-goal {𝓁}
+set-impl-GlobSet-hits-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let gs = known.args.self.now.globs in
+  let s = known.args.path.now in
+  let x = known.in-Some.field-0.now in
+  let new = known.borrow-next.new in
+  let it : known.loop-i.i-iterator ≡ (x ∷ new) = rw known.in-Some.is at known.next.ensures.value.lower in
+  let cmp : Complete gs s known.args.self.now.rest (x ∷ new) known.loop-i.hit =
+      subst (λ l. Complete gs s known.args.self.now.rest l known.loop-i.hit) it inv.3 in
+  let r = row_step gs s known.loop-i.hit known.after-if-i-n.hit x known.len-n.result known.args.self.now.rest new
+      inv.0 inv.1 inv.2 cmp
+      (elim known.after-if-i-n.branch [
+        | inl w ↦ inl (w.if-i-n.is,
+            (λ g e.
+              let q : g ≡ w.element-value.value = cc (e, w.element-value.is, w.deref.ensures.value) in
+              ap (λ h. glob_matches h s) q ∙ sym w.is_match_bytes.ensures.value ∙ w.if-is_match_bytes.is),
+            w.hit-is ∙ sym w.deref_mut.ensures.after ∙ w.end-value ∙ ap (λ l. set l x true) w.deref_mut.ensures.before)
+        | inr w ↦ inr (
+            (λ g e. elim w.not-then-i-n.branch [
+              | inl v ↦ absurd (cc (e, get_elem?-eq-none gs {n = x} (omega (v.if-i-n.is, inv.1))))
+              | inr v ↦
+                  let q : g ≡ v.element-value.value = cc (e, v.element-value.is, v.deref.ensures.value) in
+                  ap (λ h. glob_matches h s) q ∙ sym v.is_match_bytes.ensures.value ∙ v.if-is_match_bytes.is
+            ]),
+            w.hit-is)
+      ]) in
+  (r.0, inv.1, r.1, r.2)
+
+pub set-impl-GlobSet-hits-loop-j-preserved {𝓁} : set-impl-GlobSet-hits-loop-j-preserved-goal {𝓁}
+set-impl-GlobSet-hits-loop-j-preserved known =
+  let inv = known.loop-j.invariant in
+  let gs = known.args.self.now.globs in
+  let s = known.args.path.now in
+  let x = known.in-Some-next.field-0.now in
+  let new = known.borrow-next-then-key-len.new in
+  let bucket = get_or known.args.self.now.buckets known.last_key-key.result [] in
+  let it : known.loop-j.j-iterator ≡ (x ∷ new) =
+      rw known.in-Some-next.is at known.next-then-key-len.ensures.value.lower in
+  let cmp : Complete gs s bucket (x ∷ new) known.loop-j.hit =
+      subst (λ l. Complete gs s bucket l known.loop-j.hit) it inv.4 in
+  let r = row_step gs s known.loop-j.hit known.after-if-j-n.hit x known.len-n.result bucket new
+      inv.0 inv.1 inv.2 cmp
+      (elim known.after-if-j-n.branch [
+        | inl w ↦ inl (w.if-j-n.is,
+            (λ g e.
+              let q : g ≡ w.element-value-2.value = cc (e, w.element-value-2.is, w.deref-then-j-n.ensures.value) in
+              ap (λ h. glob_matches h s) q ∙ sym w.is_match_bytes-then-j-n.ensures.value ∙ w.if-is_match_bytes-then-j-n.is),
+            w.hit-is ∙ sym w.deref_mut-then-is_match_bytes.ensures.after ∙ w.end-value
+            ∙ ap (λ l. set l x true) w.deref_mut-then-is_match_bytes.ensures.before)
+        | inr w ↦ inr (
+            (λ g e. elim w.not-then-j-n.branch [
+              | inl v ↦ absurd (cc (e, get_elem?-eq-none gs {n = x} (omega (v.if-j-n.is, inv.1))))
+              | inr v ↦
+                  let q : g ≡ v.element-value-2.value = cc (e, v.element-value-2.is, v.deref-then-j-n.ensures.value) in
+                  ap (λ h. glob_matches h s) q ∙ sym v.is_match_bytes-then-j-n.ensures.value
+                  ∙ v.if-is_match_bytes-then-j-n.is
+            ]),
+            w.hit-is)
+      ]) in
+  (r.0, inv.1, r.1,
+   complete_keep gs s known.args.self.now.rest [] known.loop-j.hit known.after-if-j-n.hit inv.3 r.3, r.2)
+
+pub set-impl-GlobSet-hits-returns {𝓁} : set-impl-GlobSet-hits-returns-goal {𝓁}
+set-impl-GlobSet-hits-returns known =
+  let gs = known.args.self.now.globs in
+  let s = known.args.path.now in
+  let bs = known.args.self.now.buckets in
+  let rest = known.args.self.now.rest in
+  let idx : Indexed gs bs rest = known.ranges.self-invariant.indexed in
+  let key : known.last_key-key.result ≡ last_byte s = known.last_key-key.ensures.value in
+  let ii = known.loop-i.invariant in
+  let iend : known.loop-i.i-iterator ≡ [] = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+  let rest_i : Complete gs s rest [] known.loop-i.hit =
+      subst (λ l. Complete gs s rest l known.loop-i.hit) iend ii.3 in
+  elim known.if-key-len.branch [
+    | inl way ↦
+        let jj = way.loop-j.invariant in
+        let jend : way.loop-j.j-iterator ≡ [] =
+            (rw way.in-None-next.is at way.next-then-key-len.ensures.value.lower).0 in
+        let bk : Complete gs s (get_or bs known.last_key-key.result []) [] way.loop-j.hit =
+            subst (λ l. Complete gs s (get_or bs known.last_key-key.result []) l way.loop-j.hit) jend jj.4 in
+        let bk2 : Complete gs s (get_or bs (last_byte s) []) [] way.loop-j.hit =
+            subst (λ k. Complete gs s (get_or bs k []) [] way.loop-j.hit) key bk in
+        rw way.hit-is (jj.0 ∙ jj.1,
+          row_done gs s way.loop-j.hit jj.2
+            (row_found gs bs rest s way.loop-j.hit idx (complete_done gs s rest way.loop-j.hit jj.3)
+              (complete_done gs s (get_or bs (last_byte s) []) way.loop-j.hit bk2)))
+    | inr way ↦
+        let ln : known.len.result ≡ length bs = known.len.ensures.value in
+        let none : get_or bs (last_byte s) [] ≡ [] =
+            get_or-eq_default bs [] (omega (ln, way.if-key-len.is, key)) in
+        rw way.hit-is (ii.0 ∙ ii.1,
+          row_done gs s known.loop-i.hit ii.2
+            (row_found gs bs rest s known.loop-i.hit idx (complete_done gs s rest known.loop-i.hit rest_i)
+              (λ j g e m b. absurd (cc (rw none at b)))))
+  ]
+
+pub set-index-loop-k-preserved {𝓁} : set-index-loop-k-preserved-goal {𝓁}
+set-index-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let g = known.element-globs.value in
+  let i = known.loop-i.i in
+  let k = known.loop-k.k in
+  let bs = known.loop-k.buckets in
+  let rest = known.loop-k.rest in
+  let q = known.element-value.value in
+  let c = known.last_byte_of-c.result in
+  let at : get_elem? g.seqs k ≡ Some q = subst (λ l. get_elem? l k ≡ Some q) known.deref.ensures.value known.element-value.is in
+  let ec : c ≡ ends_byte q =
+      known.last_byte_of-c.ensures.value ∙ ap ends_byte known.deref-else-case_insensitive.ensures.value in
+  let r = seq_step g i k c q bs known.if-c-lt256.buckets rest known.if-c-lt256.rest inv.0 at ec inv.6 inv.8
+    (elim known.if-c-lt256.branch [
+      | inl w ↦
+          let lt : c < length bs = omega (inv.0, w.if-c-lt256.is) in
+          let gv : w.element-value-2.value ≡ get_or bs c [] =
+              cc (w.element-value-2.is, w.deref_mut.ensures.before, get_elem?-eq-get_or bs [] lt) in
+          inl (w.if-c-lt256.is,
+            w.buckets-is ∙ sym w.deref_mut.ensures.after ∙ w.end-value
+            ∙ ap (λ l. set l c w.borrow-push-then-c-lt256.new) w.deref_mut.ensures.before
+            ∙ ap (λ v. set bs c v) (w.push-then-c-lt256.ensures.value ∙ ap (λ l. l ++ [ i ]) gv),
+            w.rest-is)
+      | inr w ↦ inr (w.if-c-lt256.is, w.buckets-is, w.rest-is ∙ w.push-else-c-lt256.ensures.value)
+    ]) in
+  let ke : known.k.result ≡ suc k = omega (known.k.is) in
+  ( r.0, omega (known.k.is, known.loop-k-test.is), inv.2, inv.3, inv.4, inv.5, inv.6,
+    idx_grows known.args.globs.now bs known.if-c-lt256.buckets rest known.if-c-lt256.rest i r.1 inv.7,
+    subst (λ x. (s : List ℕ) → some_matches g.opts.case_insensitive g.opts.literal_separator (take x g.seqs) s ≡ true
+        → (mem i known.if-c-lt256.rest ≡ true) ⊎ (mem i (get_or known.if-c-lt256.buckets (last_byte s) []) ≡ true))
+      (sym ke) r.2 )
+
+pub set-index-loop-i-preserved {𝓁} : set-index-loop-i-preserved-goal {𝓁}
+set-index-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let gs = known.args.globs.now in
+  let g = known.element-globs.value in
+  let i = known.loop-i.i in
+  let at : get_elem? gs i ≡ Some g = known.element-globs.is in
+  let ie : known.i.result ≡ suc i = omega (known.i.is) in
+  let both : (length known.if-case_insensitive.buckets ≡ 256)
+      × IdxUpTo gs known.if-case_insensitive.buckets known.if-case_insensitive.rest (suc i) =
+    elim known.if-case_insensitive.branch [
+      | inl w ↦
+          let re : known.if-case_insensitive.rest ≡ (known.loop-i.rest ++ [ i ]) =
+              w.rest-is ∙ w.push-then-case_insensitive.ensures.value in
+          rw (w.buckets-is, re)
+            (inv.0, idx_next gs known.loop-i.buckets (known.loop-i.rest ++ [ i ]) i g at
+              (idx_grows gs known.loop-i.buckets known.loop-i.buckets known.loop-i.rest (known.loop-i.rest ++ [ i ]) i
+                (grows_rest known.loop-i.buckets known.loop-i.rest i) inv.3)
+              (placed_rest known.loop-i.buckets known.loop-i.rest i g))
+      | inr w ↦
+          let kv = w.loop-k.invariant in
+          let keq : w.loop-k.k ≡ length g.seqs = omega (kv.1, kv.2, w.loop-k-test.is, w.len-m.ensures.value) in
+          let tk : take w.loop-k.k g.seqs ≡ g.seqs = ap (λ x. take x g.seqs) keq ∙ take-length g.seqs in
+          let pl : Placed w.loop-k.buckets w.loop-k.rest i g =
+              λ s m. kv.8 s (subst (λ l. some_matches g.opts.case_insensitive g.opts.literal_separator l s ≡ true)
+                (sym tk) m) in
+          rw (w.buckets-is, w.rest-is) (kv.0, idx_next gs w.loop-k.buckets w.loop-k.rest i g at kv.7 pl)
+    ] in
+  ( both.0, omega (known.i.is, known.loop-i-test.is, inv.1), inv.2,
+    subst (λ x. IdxUpTo gs known.if-case_insensitive.buckets known.if-case_insensitive.rest x) (sym ie) both.1 )
+
+pub set-index-returns {𝓁} : set-index-returns-goal {𝓁}
+set-index-returns known =
+  let inv = known.loop-i.invariant in
+  idx_all known.args.globs.now known.loop-i.buckets known.loop-i.rest known.loop-i.i
+    (omega (inv.2, known.loop-i-test.is, known.len-n.ensures.value)) inv.3

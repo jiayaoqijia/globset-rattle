@@ -1,0 +1,317 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Why the index of a set finds every glob that matches: a sequence whose last token is a byte matches only paths
+-- that end with that byte.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.globset.specs use Indexed, any_up_to, byte_ok, ends_byte, glob_matches, last_byte, last_tok, matches, mem, piece,
+    slice, some_matches
+from Rattle.globset.types use Glob, Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from Rattle.globset.crate.proofs.Fast use and_true, any_witness, byte_step, take_snoc
+from native.List use get_elem?, get_elem?-eq-none, get_or, length-set, get_or-set_same, get_or-set-ne, length, set, take, elements, lengths
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use ◌&&◌, ◌||◌, cond, Some
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Every glob before place `n` that matches a path is in `rest`, or in the bucket of the path's last byte
+abbrev pub IdxUpTo : List Glob → List (List ℕ) → List ℕ → ℕ → Type 0
+IdxUpTo globs buckets rest n = (j : ℕ) → j < n → (g : Glob) → get_elem? globs j ≡ Some g → (s : List ℕ)
+    → glob_matches g s ≡ true → (mem j rest ≡ true) ⊎ (mem j (get_or buckets (last_byte s) []) ≡ true)
+
+-- ---- Membership
+
+pub mem_push : (j x : ℕ) (l : List ℕ) → mem j l ≡ true → mem j (l ++ [ x ]) ≡ true
+mem_push j x [] h = absurd (cc h)
+mem_push j x (y ∷ ys) h = go (eqb j y) refl (mem_push j x ys)
+  where
+    go : (b : Bool) → eqb j y ≡ b → (mem j ys ≡ true → mem j (ys ++ [ x ]) ≡ true)
+        → (eqb j y || mem j (ys ++ [ x ])) ≡ true
+    go true e ih = rw e refl
+    go false e ih = rw e (ih (subst (λ c. (c || mem j ys) ≡ true) e h))
+
+pub mem_last : (x : ℕ) (l : List ℕ) → mem x (l ++ [ x ]) ≡ true
+mem_last x [] = let e : eqb x x ≡ true = grind in rw e refl
+mem_last x (y ∷ ys) = rw (mem_last x ys) (grind_qf)
+
+pub bucket_keep : (bs : List (List ℕ)) (c k j x : ℕ) → c < length bs → mem j (get_or bs k []) ≡ true
+    → mem j (get_or (set bs c (get_or bs c [] ++ [ x ])) k []) ≡ true
+bucket_keep bs c k j x lt h =
+  let cases : (k ≡ c) ⊎ (c ≡ k → ⊥) = omega in
+  elim cases [
+    | inl e ↦
+        let h2 : mem j (get_or bs c []) ≡ true = subst (λ q. mem j (get_or bs q []) ≡ true) e h in
+        let g : get_or (set bs c (get_or bs c [] ++ [ x ])) c [] ≡ (get_or bs c [] ++ [ x ]) =
+            get_or-set_same bs c (get_or bs c [] ++ [ x ]) [] lt in
+        subst (λ q. mem j (get_or (set bs c (get_or bs c [] ++ [ x ])) q []) ≡ true) (sym e)
+          (rw g (mem_push j x (get_or bs c []) h2))
+    | inr ne ↦ rw (get_or-set-ne bs c k (get_or bs c [] ++ [ x ]) [] ne) h
+  ]
+
+pub bucket_hit : (bs : List (List ℕ)) (c x : ℕ) → c < length bs
+    → mem x (get_or (set bs c (get_or bs c [] ++ [ x ])) c []) ≡ true
+bucket_hit bs c x lt = rw (get_or-set_same bs c (get_or bs c [] ++ [ x ]) [] lt) (mem_last x (get_or bs c []))
+
+-- ---- A sequence that ends with a byte
+
+pub ends_at : (ci sep : Bool) (s : List ℕ) (seq : List Tok) (i : ℕ) → ci ≡ false → ends_byte seq < 256
+    → matches ci sep seq s i ≡ true → last_byte s ≡ ends_byte seq
+ends_at ci sep s [] i c lt m = absurd omega
+ends_at ci sep s ((Byte b) ∷ []) i c lt m =
+  let st = byte_step ci sep s (Byte b) [] i refl in
+  let a = and_true (ltb i (length s)) (byte_ok ci sep (Byte b) (get_or s i 0) && matches ci sep [] s (suc i)) (sym st ∙ m) in
+  let a2 = and_true (byte_ok ci sep (Byte b) (get_or s i 0)) (matches ci sep [] s (suc i)) a.1 in
+  let lt_i : i < length s = grind (a.0) in
+  let fin : suc i ≡ length s = grind (a2.1) in
+  let byte : get_or s i 0 ≡ b = grind (a2.0, c) in
+  let nz : eqb (length s) 0 ≡ false = grind in
+  let e : length s - 1 ≡ i = omega in
+  rw (nz, e) byte
+ends_at ci sep s (Any ∷ []) i c lt m = absurd omega
+ends_at ci sep s (Star ∷ []) i c lt m = absurd omega
+ends_at ci sep s ((Class n r) ∷ []) i c lt m = absurd omega
+ends_at ci sep s (RecPrefix ∷ []) i c lt m = absurd omega
+ends_at ci sep s (RecSuffix ∷ []) i c lt m = absurd omega
+ends_at ci sep s (RecAny ∷ []) i c lt m = absurd omega
+ends_at ci sep s (All ∷ []) i c lt m = absurd omega
+ends_at ci sep s (t ∷ (u ∷ rest)) i c lt m =
+  let w = any_witness (length s - i) (λ k. piece ci sep t (slice s i k) && matches ci sep (u ∷ rest) s (i + k)) m in
+  ends_at ci sep s (u ∷ rest) (i + w.0) c lt (and_true _ _ w.2).1
+
+pub some_snoc : (ci sep : Bool) (seqs : List (List Tok)) (q : List Tok) (s : List ℕ)
+    → some_matches ci sep (seqs ++ [ q ]) s ≡ (some_matches ci sep seqs s || matches ci sep q s 0)
+some_snoc ci sep [] q s = grind_qf
+some_snoc ci sep (p ∷ ps) q s = rw (some_snoc ci sep ps q s) (grind_qf)
+
+pub ends_last : (xs : List Tok) (x : Tok) → get_elem? xs (length xs - 1) ≡ Some x → ends_byte xs ≡ last_tok x
+ends_last [] x h = absurd (cc h)
+ends_last (y ∷ []) x h = let e : y ≡ x = cc h in ap last_tok e
+ends_last (y ∷ (z ∷ rest)) x h =
+  let e : length (y ∷ (z ∷ rest)) - 1 ≡ suc (length (z ∷ rest) - 1) = omega in
+  ends_last (z ∷ rest) x (subst (λ k. get_elem? (y ∷ (z ∷ rest)) k ≡ Some x) e h)
+
+-- ---- What the matcher of a set knows about its row of hits
+
+-- Each glob that the row marks matches the path
+abbrev pub Sound : List Glob → List ℕ → List Bool → Type 0
+Sound gs s hit = (j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → get_or hit j false ≡ true → glob_matches g s ≡ true
+
+-- Each glob of `l` that matches the path is still to be tried, in `it`, or is marked
+abbrev pub Complete : List Glob → List ℕ → List ℕ → List ℕ → List Bool → Type 0
+Complete gs s l it hit = (j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true
+    → mem j l ≡ true → (mem j it ≡ true) ⊎ (get_or hit j false ≡ true)
+
+pub all_false_push : (l : List Bool) → ((j : ℕ) → get_or l j false ≡ false) → (j : ℕ)
+    → get_or (l ++ [ false ]) j false ≡ false
+all_false_push [] h zero = refl
+all_false_push [] h (suc j) = refl
+all_false_push (x ∷ xs) h zero = h zero
+all_false_push (x ∷ xs) h (suc j) = all_false_push xs (λ k. h (suc k)) j
+
+pub all_false_sound : (gs : List Glob) (s : List ℕ) (hit : List Bool) → ((j : ℕ) → get_or hit j false ≡ false)
+    → Sound gs s hit
+all_false_sound gs s hit h j g e t = absurd (cc (h j, t))
+
+pub keep_mark : (hit : List Bool) (x j : ℕ) → x < length hit → get_or hit j false ≡ true
+    → get_or (set hit x true) j false ≡ true
+keep_mark hit x j lt t =
+  let cases : (j ≡ x) ⊎ (x ≡ j → ⊥) = omega in
+  elim cases [
+    | inl e ↦ subst (λ q. get_or (set hit x true) q false ≡ true) (sym e) (get_or-set_same hit x true false lt)
+    | inr ne ↦ get_or-set-ne hit x j true false ne ∙ t
+  ]
+
+pub mark_sound : (gs : List Glob) (s : List ℕ) (hit : List Bool) (x : ℕ) → x < length hit
+    → ((g : Glob) → get_elem? gs x ≡ Some g → glob_matches g s ≡ true) → Sound gs s hit
+    → Sound gs s (set hit x true)
+mark_sound gs s hit x lt mx snd j g e t =
+  let cases : (j ≡ x) ⊎ (x ≡ j → ⊥) = omega in
+  elim cases [
+    | inl eq ↦ mx g (subst (λ q. get_elem? gs q ≡ Some g) eq e)
+    | inr ne ↦ snd j g e (sym (get_or-set-ne hit x j true false ne) ∙ t)
+  ]
+
+-- One step of a loop over `x ∷ it`: the glob at `x` is marked if it matches, or else it doesn't match
+pub row_step : (gs : List Glob) (s : List ℕ) (hit hit2 : List Bool) (x n : ℕ) (l it : List ℕ)
+    → length hit ≡ n → n ≡ length gs → Sound gs s hit → Complete gs s l (x ∷ it) hit
+    → ((x < n) × ((g : Glob) → get_elem? gs x ≡ Some g → glob_matches g s ≡ true) × (hit2 ≡ set hit x true))
+      ⊎ (((g : Glob) → get_elem? gs x ≡ Some g → glob_matches g s ≡ false) × (hit2 ≡ hit))
+    → (length hit2 ≡ n) × Sound gs s hit2 × Complete gs s l it hit2
+      × ((j : ℕ) → get_or hit j false ≡ true → get_or hit2 j false ≡ true)
+row_step gs s hit hit2 x n l it len ln snd cmp way =
+  elim way [
+    | inl w ↦
+        let lt : x < length hit = omega (len, w.0) in
+        ( rw w.2 (length-set hit x true ∙ len),
+          rw w.2 (mark_sound gs s hit x lt w.1 snd),
+          (λ j g e m inl0.
+            let c = cmp j g e m inl0 in
+            rw w.2 (go j (eqb j x) refl c lt)),
+          λ j t. rw w.2 (keep_mark hit x j lt t) )
+    | inr w ↦
+        ( rw w.1 len, rw w.1 snd,
+          (λ j g e m inl0.
+            let c = cmp j g e m inl0 in
+            rw w.1 (other j g e m (eqb j x) refl c (w.0))),
+          λ j t. rw w.1 t )
+  ]
+  where
+    go : (j : ℕ) (b : Bool) → eqb j x ≡ b → (mem j (x ∷ it) ≡ true) ⊎ (get_or hit j false ≡ true) → x < length hit
+        → (mem j it ≡ true) ⊎ (get_or (set hit x true) j false ≡ true)
+    go j true e c lt =
+      let jx : j ≡ x = grind in
+      inr (subst (λ q. get_or (set hit x true) q false ≡ true) (sym jx) (get_or-set_same hit x true false lt))
+    go j false e c lt = elim c [
+      | inl mm ↦ inl (rw e at mm)
+      | inr t ↦ inr (keep_mark hit x j lt t)
+    ]
+    other : (j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true → (b : Bool) → eqb j x ≡ b
+        → (mem j (x ∷ it) ≡ true) ⊎ (get_or hit j false ≡ true)
+        → ((h : Glob) → get_elem? gs x ≡ Some h → glob_matches h s ≡ false)
+        → (mem j it ≡ true) ⊎ (get_or hit j false ≡ true)
+    other j g e m true eb c nm =
+      let jx : j ≡ x = grind in
+      absurd (cc (m, nm g (subst (λ q. get_elem? gs q ≡ Some g) jx e)))
+    other j g e m false eb c nm = elim c [
+      | inl mm ↦ inl (rw eb at mm)
+      | inr t ↦ inr t
+    ]
+
+-- At the end: a row that is sound, and complete for each glob, is the list of answers
+pub row_done : (gs : List Glob) (s : List ℕ) (hit : List Bool) → Sound gs s hit
+    → ((j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true → get_or hit j false ≡ true)
+    → (g : Glob) (j : ℕ) → get_elem? gs j ≡ Some g → get_or hit j false ≡ glob_matches g s
+row_done gs s hit snd cmp g j e = go (glob_matches g s) refl (get_or hit j false) refl
+  where
+    go : (b : Bool) → glob_matches g s ≡ b → (c : Bool) → get_or hit j false ≡ c → get_or hit j false ≡ glob_matches g s
+    go true eb c ec = cmp j g e eb ∙ sym eb
+    go false eb true ec = absurd (cc (snd j g e ec, eb))
+    go false eb false ec = ec ∙ sym eb
+
+pub complete_keep : (gs : List Glob) (s : List ℕ) (l it : List ℕ) (hit hit2 : List Bool) → Complete gs s l it hit
+    → ((j : ℕ) → get_or hit j false ≡ true → get_or hit2 j false ≡ true) → Complete gs s l it hit2
+complete_keep gs s l it hit hit2 c k j g e m inl0 = elim (c j g e m inl0) [
+  | inl a ↦ inl a
+  | inr t ↦ inr (k j t)
+]
+
+pub complete_done : (gs : List Glob) (s : List ℕ) (l : List ℕ) (hit : List Bool) → Complete gs s l [] hit
+    → (j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true → mem j l ≡ true
+    → get_or hit j false ≡ true
+complete_done gs s l hit c j g e m inl0 = elim (c j g e m inl0) [
+  | inl a ↦ absurd (cc a)
+  | inr t ↦ t
+]
+
+-- An index, and rows complete for `rest` and for the bucket of the path's last byte, give every glob that matches
+pub row_found : (gs : List Glob) (bs : List (List ℕ)) (rest : List ℕ) (s : List ℕ) (hit : List Bool)
+    → Indexed gs bs rest
+    → ((j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true → mem j rest ≡ true
+        → get_or hit j false ≡ true)
+    → ((j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true
+        → mem j (get_or bs (last_byte s) []) ≡ true → get_or hit j false ≡ true)
+    → (j : ℕ) (g : Glob) → get_elem? gs j ≡ Some g → glob_matches g s ≡ true → get_or hit j false ≡ true
+row_found gs bs rest s hit idx r b j g e m = elim (idx j g e s m) [
+  | inl a ↦ r j g e m a
+  | inr c ↦ b j g e m c
+]
+
+-- ---- Building the index
+
+pub or_split : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or_split true b h = inl refl
+or_split false b h = inr h
+
+-- What a glob at place `i` that is in `rest` or in the bucket of each path it matches needs
+abbrev pub Placed : List (List ℕ) → List ℕ → ℕ → Glob → Type 0
+Placed bs rest i g = (s : List ℕ) → glob_matches g s ≡ true
+    → (mem i rest ≡ true) ⊎ (mem i (get_or bs (last_byte s) []) ≡ true)
+
+-- The buckets and `rest` only grow
+abbrev pub Grows : List (List ℕ) → List ℕ → List (List ℕ) → List ℕ → Type 0
+Grows bs rest bs2 rest2 = ((j : ℕ) → mem j rest ≡ true → mem j rest2 ≡ true)
+    × ((j b : ℕ) → mem j (get_or bs b []) ≡ true → mem j (get_or bs2 b []) ≡ true)
+
+pub idx_grows : (gs : List Glob) (bs bs2 : List (List ℕ)) (rest rest2 : List ℕ) (i : ℕ) → Grows bs rest bs2 rest2
+    → IdxUpTo gs bs rest i → IdxUpTo gs bs2 rest2 i
+idx_grows gs bs bs2 rest rest2 i gr idx j lt g e s m = elim (idx j lt g e s m) [
+  | inl a ↦ inl (gr.0 j a)
+  | inr b ↦ inr (gr.1 j (last_byte s) b)
+]
+
+pub idx_next : (gs : List Glob) (bs : List (List ℕ)) (rest : List ℕ) (i : ℕ) (g : Glob)
+    → get_elem? gs i ≡ Some g → IdxUpTo gs bs rest i → Placed bs rest i g → IdxUpTo gs bs rest (suc i)
+idx_next gs bs rest i g at idx pl j lt h e s m =
+  let cases : (j < i) ⊎ (j ≡ i) = omega in
+  elim cases [
+    | inl l ↦ idx j l h e s m
+    | inr q ↦
+        let e2 : get_elem? gs i ≡ Some h = subst (λ x. get_elem? gs x ≡ Some h) q e in
+        let same : h ≡ g = cc (e2, at) in
+        let m2 : glob_matches g s ≡ true = ap (λ x. glob_matches x s) (sym same) ∙ m in
+        subst (λ x. (mem x rest ≡ true) ⊎ (mem x (get_or bs (last_byte s) []) ≡ true)) (sym q) (pl s m2)
+  ]
+
+pub idx_all : (gs : List Glob) (bs : List (List ℕ)) (rest : List ℕ) (n : ℕ) → length gs ≤ n → IdxUpTo gs bs rest n
+    → Indexed gs bs rest
+idx_all gs bs rest n le idx j g e s m =
+  let cases : (j < n) ⊎ (n ≤ j) = omega in
+  elim cases [
+    | inl l ↦ idx j l g e s m
+    | inr ge ↦ absurd (cc (e, get_elem?-eq-none gs {n = j} (omega (le, ge))))
+  ]
+
+pub placed_rest : (bs : List (List ℕ)) (rest : List ℕ) (i : ℕ) (g : Glob) → Placed bs (rest ++ [ i ]) i g
+placed_rest bs rest i g s m = inl (mem_last i rest)
+
+pub grows_rest : (bs : List (List ℕ)) (rest : List ℕ) (i : ℕ) → Grows bs rest bs (rest ++ [ i ])
+grows_rest bs rest i = (λ j h. mem_push j i rest h, λ j b h. h)
+
+-- One sequence of a glob that is not case-insensitive: it goes in the bucket of the byte it ends with, if it ends
+-- with one, or else in `rest`
+pub seq_step : (g : Glob) (i k c : ℕ) (q : List Tok) (bs bs2 : List (List ℕ)) (rest rest2 : List ℕ)
+    → length bs ≡ 256 → get_elem? g.seqs k ≡ Some q → c ≡ ends_byte q → g.opts.case_insensitive ≡ false
+    → ((s : List ℕ) → some_matches g.opts.case_insensitive g.opts.literal_separator (take k g.seqs) s ≡ true
+        → (mem i rest ≡ true) ⊎ (mem i (get_or bs (last_byte s) []) ≡ true))
+    → ((c < 256) × (bs2 ≡ set bs c (get_or bs c [] ++ [ i ])) × (rest2 ≡ rest))
+      ⊎ ((256 ≤ c) × (bs2 ≡ bs) × (rest2 ≡ (rest ++ [ i ])))
+    → (length bs2 ≡ 256) × Grows bs rest bs2 rest2
+      × ((s : List ℕ) → some_matches g.opts.case_insensitive g.opts.literal_separator (take (suc k) g.seqs) s ≡ true
+        → (mem i rest2 ≡ true) ⊎ (mem i (get_or bs2 (last_byte s) []) ≡ true))
+seq_step g i k c q bs bs2 rest rest2 len at ec ci old way =
+  let ts : take (suc k) g.seqs ≡ (take k g.seqs ++ [ q ]) = take_snoc g.seqs k q at in
+  let split : (s : List ℕ) → some_matches g.opts.case_insensitive g.opts.literal_separator (take (suc k) g.seqs) s ≡ true
+      → (some_matches g.opts.case_insensitive g.opts.literal_separator (take k g.seqs) s ≡ true)
+        ⊎ (matches g.opts.case_insensitive g.opts.literal_separator q s 0 ≡ true) =
+      λ s h. or_split _ _ (sym (some_snoc g.opts.case_insensitive g.opts.literal_separator (take k g.seqs) q s)
+        ∙ ap (λ l. some_matches g.opts.case_insensitive g.opts.literal_separator l s) (sym ts) ∙ h) in
+  elim way [
+    | inl w ↦
+        let lt : c < length bs = omega (len, w.0) in
+        let gr : Grows bs rest bs2 rest2 =
+            (λ j h. rw w.2 h, λ j b h. rw w.1 (bucket_keep bs c b j i lt h)) in
+        ( rw w.1 (length-set bs c (get_or bs c [] ++ [ i ]) ∙ len), gr,
+          λ s h. elim (split s h) [
+            | inl a ↦ elim (old s a) [
+                | inl r ↦ inl (gr.0 i r)
+                | inr b ↦ inr (gr.1 i (last_byte s) b)
+              ]
+            | inr mq ↦
+                let lb : last_byte s ≡ c =
+                    ends_at g.opts.case_insensitive g.opts.literal_separator s q 0 ci (omega (ec, w.0)) mq ∙ sym ec in
+                inr (rw (lb, w.1) (bucket_hit bs c i lt))
+          ] )
+    | inr w ↦
+        let gr : Grows bs rest bs2 rest2 = (λ j h. rw w.2 (mem_push j i rest h), λ j b h. rw w.1 h) in
+        ( rw w.1 len, gr,
+          λ s h. elim (split s h) [
+            | inl a ↦ elim (old s a) [
+                | inl r ↦ inl (gr.0 i r)
+                | inr b ↦ inr (gr.1 i (last_byte s) b)
+              ]
+            | inr mq ↦ inl (rw w.2 (mem_last i rest))
+          ] )
+  ]

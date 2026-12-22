@@ -1,0 +1,67 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a glob and a set of globs match.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+from Rattle.globset.types use Glob, Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from Rattle.globset.specs.Match use some_matches
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use ◌&&◌, ◌||◌, cond
+from std.Bool use Bool, false, true
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from RattleGenerated.Prelude use Some
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Whether the glob matches the path `s`, with its options
+abbrev pub glob_matches : Glob → List ℕ → Bool
+glob_matches g s = some_matches g.opts.case_insensitive g.opts.literal_separator g.seqs s
+
+-- The places of the globs that match `s`, counted from `i`, in order
+abbrev pub matching : List Glob → List ℕ → ℕ → List ℕ
+matching [] s i = []
+matching (g ∷ rest) s i = cond (glob_matches g s) [ i ] [] ++ matching rest s (suc i)
+
+-- Whether every glob matches `s`
+abbrev pub all_match : List Glob → List ℕ → Bool
+all_match [] s = true
+all_match (g ∷ rest) s = glob_matches g s && all_match rest s
+
+-- Whether some glob matches `s`
+abbrev pub any_glob : List Glob → List ℕ → Bool
+any_glob [] s = false
+any_glob (g ∷ rest) s = glob_matches g s || any_glob rest s
+
+-- ---- The index of a set
+
+-- Whether `i` is in the list
+abbrev pub mem : ℕ → List ℕ → Bool
+mem i [] = false
+mem i (j ∷ rest) = eqb i j || mem i rest
+
+-- The last byte of a path, or 256 for an empty path
+abbrev pub last_byte : List ℕ → ℕ
+last_byte s = cond (eqb (length s) 0) 256 (get_or s (length s - 1) 0)
+
+abbrev pub last_tok : Tok → ℕ
+last_tok (Byte c) = c
+last_tok Any = 256
+last_tok Star = 256
+last_tok (Class negated ranges) = 256
+last_tok RecPrefix = 256
+last_tok RecSuffix = 256
+last_tok RecAny = 256
+last_tok All = 256
+
+-- The byte that a sequence ends with, if its last token is a byte and the glob is not `case_insensitive`
+abbrev pub ends_byte : List Tok → ℕ
+ends_byte [] = 256
+ends_byte (t ∷ []) = last_tok t
+ends_byte (t ∷ (u ∷ rest)) = ends_byte (u ∷ rest)
+
+-- A glob that matches a path is in `rest`, or in the bucket of the path's last byte
+abbrev pub Indexed : List Glob → List (List ℕ) → List ℕ → Type 0
+Indexed globs buckets rest = (i : ℕ) (g : Glob) → get_elem? globs i ≡ Some g → (s : List ℕ) → glob_matches g s ≡ true
+    → (mem i rest ≡ true) ⊎ (mem i (get_or buckets (last_byte s) []) ≡ true)

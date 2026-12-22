@@ -1,0 +1,83 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Globs for paths, one at a time or as a set, with the interface of the Rust crate `globset`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod compile;
+mod matcher;
+mod parse;
+mod set;
+
+pub use compile::GlobBuilder;
+pub use parse::{Error, ErrorKind};
+pub use set::GlobSetBuilder;
+
+/// One token of a compiled glob, which works on the bytes of a path. A glob is compiled to sequences of them, one for
+/// each way through its groups of alternatives.
+#[derive(Clone, Debug, Drop, PartialEq)]
+pub enum Tok {
+    /// This byte, or with `case_insensitive` its other case if it is an ASCII letter
+    Byte(u8),
+    /// `?`: one byte, but with `literal_separator` not `/`
+    Any,
+    /// `*`: any bytes, but with `literal_separator` no `/`
+    Star,
+    /// `[..]`: one byte that is in a range, or with `negated` not in any range
+    Class(bool, Vec<(u8, u8)>),
+    /// `**/` at the start: nothing, or any bytes that end in `/`
+    RecPrefix,
+    /// `/**` at the end: `/` and any bytes after it
+    RecSuffix,
+    /// `/**/`: any bytes from a `/` to a `/`, which may be the same one
+    RecAny,
+    /// A whole glob `**`: anything
+    All,
+}
+
+/// The options of a glob, as in the Rust crate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlobOptions {
+    pub case_insensitive: bool,
+    pub literal_separator: bool,
+    pub backslash_escape: bool,
+    pub empty_alternates: bool,
+    pub allow_unclosed_class: bool,
+}
+
+impl GlobOptions {
+    /// The crate's defaults on Unix: `\` escapes, and nothing else is on.
+    pub fn default() -> GlobOptions {
+        GlobOptions {
+            case_insensitive: false,
+            literal_separator: false,
+            backslash_escape: true,
+            empty_alternates: false,
+            allow_unclosed_class: false,
+        }
+    }
+}
+
+/// A glob, parsed and compiled. Make one with `Glob::new` or `GlobBuilder`.
+#[derive(Clone, Debug, Drop)]
+pub struct Glob {
+    pub(crate) glob: String,
+    /// The options it was built with
+    pub opts: GlobOptions,
+    /// The sequences of tokens, one for each way through its groups of alternatives
+    pub seqs: Vec<Vec<Tok>>,
+}
+
+/// Globs that are matched together. Make one with `GlobSetBuilder`.
+#[derive(Debug, Drop)]
+pub struct GlobSet {
+    /// The globs, in the order they were added
+    pub globs: Vec<Glob>,
+    /// For each byte, the places of the globs that can match a path only if it ends with that byte
+    pub(crate) buckets: Vec<Vec<usize>>,
+    /// The places of the other globs
+    pub(crate) rest: Vec<usize>,
+    ghost indexed: { specs.Indexed globs buckets rest },
+}

@@ -1,0 +1,139 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a glob matches. A glob is compiled to a list of sequences of tokens, one for each way through its groups of
+-- alternatives, and it matches a path if one of them does. Paths are bytes, as in the Rust crate, where `/` is 47.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.globset.types use Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleGenerated.Prelude use ◌&&◌, ◌||◌, not, cond
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true
+
+-- The `m` bytes of `s` from place `i`
+abbrev pub slice : List ℕ → ℕ → ℕ → List ℕ
+slice s i m = take m (drop i s)
+
+-- Whether `f m` is true for some `m` from 0 to `n`
+abbrev pub any_up_to : ℕ → (ℕ → Bool) → Bool
+any_up_to zero f = f 0
+any_up_to (suc n) f = any_up_to n f || f (suc n)
+
+-- A byte that `*` and `?` may match: with `literal_separator`, all but `/`
+abbrev pub allowed : Bool → ℕ → Bool
+allowed sep b = not (sep && eqb b 47)
+
+-- The lower case of an ASCII letter, and the other case
+abbrev pub lower : ℕ → ℕ
+lower b = cond (leb 65 b && leb b 90) (b + 32) b
+
+abbrev pub other_case : ℕ → ℕ
+other_case b = cond (leb 65 b && leb b 90) (b + 32) (cond (leb 97 b && leb b 122) (b - 32) b)
+
+-- Whether a byte is in one of the ranges, from `.0` to `.1`
+abbrev pub in_ranges : List (ℕ × ℕ) → ℕ → Bool
+in_ranges [] b = false
+in_ranges (r ∷ rest) b = (leb r.0 b && leb b r.1) || in_ranges rest b
+
+-- With `case_insensitive`, a byte is in a class if it or its other case is
+abbrev pub inside : Bool → List (ℕ × ℕ) → ℕ → Bool
+inside ci ranges b = in_ranges ranges b || (ci && in_ranges ranges (other_case b))
+
+-- Whether a token that stands for one byte matches the byte `b`
+abbrev pub byte_ok : Bool → Bool → Tok → ℕ → Bool
+byte_ok ci sep (Byte c) b = eqb b c || (ci && eqb (lower b) (lower c))
+byte_ok ci sep Any b = allowed sep b
+byte_ok ci sep (Class negated ranges) b = cond negated (not (inside ci ranges b) && allowed sep b) (inside ci ranges b)
+byte_ok ci sep Star b = false
+byte_ok ci sep RecPrefix b = false
+byte_ok ci sep RecSuffix b = false
+byte_ok ci sep RecAny b = false
+byte_ok ci sep All b = false
+
+-- Exactly one byte, which the token matches
+abbrev pub one : Bool → Bool → Tok → List ℕ → Bool
+one ci sep t [] = false
+one ci sep t (b ∷ rest) = byte_ok ci sep t b && eqb (length rest) 0
+
+-- Every byte allowed
+abbrev pub all_allowed : Bool → List ℕ → Bool
+all_allowed sep [] = true
+all_allowed sep (b ∷ rest) = allowed sep b && all_allowed sep rest
+
+-- The last byte is `/`
+abbrev pub ends_slash : List ℕ → Bool
+ends_slash [] = false
+ends_slash (b ∷ rest) = cond (eqb (length rest) 0) (eqb b 47) (ends_slash rest)
+
+-- The first byte is `/`
+abbrev pub starts_slash : List ℕ → Bool
+starts_slash [] = false
+starts_slash (b ∷ rest) = eqb b 47
+
+-- Whether a token matches the bytes `a`, with the options `case_insensitive` and `literal_separator`.
+-- `*` is any bytes; `**/` at the start is nothing or bytes up to a `/`; `/**` at the end is `/` and anything after it;
+-- `/**/` is bytes from a `/` to a `/`, maybe the same one; and a whole glob `**` is anything.
+abbrev pub piece : Bool → Bool → Tok → List ℕ → Bool
+piece ci sep (Byte c) a = one ci sep (Byte c) a
+piece ci sep Any a = one ci sep Any a
+piece ci sep (Class negated ranges) a = one ci sep (Class negated ranges) a
+piece ci sep Star a = all_allowed sep a
+piece ci sep RecPrefix a = eqb (length a) 0 || ends_slash a
+piece ci sep RecSuffix a = starts_slash a
+piece ci sep RecAny a = starts_slash a && ends_slash a
+piece ci sep All a = true
+
+-- Whether the tokens match the bytes of `s` from place `i` to the end: the first token matches the `m` bytes from `i`,
+-- for some `m`, and the others match from `i + m`.
+abbrev pub matches : Bool → Bool → List Tok → List ℕ → ℕ → Bool
+matches ci sep [] s i = eqb i (length s)
+matches ci sep (t ∷ ts) s i = any_up_to (length s - i) (λ m. piece ci sep t (slice s i m) && matches ci sep ts s (i + m))
+
+-- Whether one of the sequences matches the whole of `s`
+abbrev pub some_matches : Bool → Bool → List (List Tok) → List ℕ → Bool
+some_matches ci sep [] s = false
+some_matches ci sep (seq ∷ rest) s = matches ci sep seq s 0 || some_matches ci sep rest s
+
+-- What one step of the matcher gives at place `i`: `ok` holds the answers of the tokens after `t`, for the places from
+-- the end of `s` back to its start.
+abbrev pub after : Bool → Bool → Tok → List Bool → List ℕ → ℕ → Bool
+after ci sep t ok s i =
+    any_up_to (length s - i) (λ m. piece ci sep t (slice s i m) && get_or ok (length s - (i + m)) false)
+
+-- What the matcher computes at a place before the end, from the answers of the later tokens `here` and at the next
+-- place `next`, from what the token gave at the next place `before`, from the byte `b` here, and from whether a later
+-- place has `/` before it and the answer true, `slash`, or just the answer true, `some`
+abbrev pub step_value : Bool → Bool → Tok → Bool → Bool → Bool → ℕ → Bool → Bool → Bool
+step_value ci sep (Byte c) here next before b slash some = byte_ok ci sep (Byte c) b && next
+step_value ci sep Any here next before b slash some = byte_ok ci sep Any b && next
+step_value ci sep (Class negated ranges) here next before b slash some = byte_ok ci sep (Class negated ranges) b && next
+step_value ci sep Star here next before b slash some = here || (allowed sep b && before)
+step_value ci sep RecPrefix here next before b slash some = here || slash
+step_value ci sep RecSuffix here next before b slash some = eqb b 47 && some
+step_value ci sep RecAny here next before b slash some = eqb b 47 && slash
+step_value ci sep All here next before b slash some = here || some
+
+-- ---- Strategies
+
+-- A token that stands for one byte
+abbrev pub single : Tok → Bool
+single (Byte c) = true
+single Any = true
+single (Class negated ranges) = true
+single Star = false
+single RecPrefix = false
+single RecSuffix = false
+single RecAny = false
+single All = false
+
+-- Whether every token stands for one byte
+abbrev pub lit : List Tok → Bool
+lit [] = true
+lit (t ∷ ts) = single t && lit ts
+
+-- Whether the tokens, each one byte, match the bytes of `s` from place `i` on, one byte each
+abbrev pub lit_eq : Bool → Bool → List Tok → List ℕ → ℕ → Bool
+lit_eq ci sep [] s i = true
+lit_eq ci sep (t ∷ ts) s i = single t && (ltb i (length s) && (byte_ok ci sep t (get_or s i 0) && lit_eq ci sep ts s (suc i)))

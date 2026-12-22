@@ -1,0 +1,283 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the matcher keeps while it takes one token, and the laws that make each kind of token one pass from the end of
+-- the path to its start.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.globset.specs use step_value, after, all_allowed, allowed, any_up_to, byte_ok, ends_slash, matches, one, piece, slice,
+    starts_slash
+from Rattle.globset.types use Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from native.List use drop, drop-eq-get_or-cons, get_or, length, lengths, take
+from std.List use List, [], ◌∷◌
+from RattleGenerated.Prelude use ◌&&◌, ◌||◌, cond
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Whether some place after `i` has the answer true
+abbrev pub later_ok : List Bool → List ℕ → ℕ → Bool
+later_ok ok s i = any_up_to (length s - i) (λ m. ltb 0 m && get_or ok (length s - (i + m)) false)
+
+-- Whether some place after `i` has a `/` just before it and the answer true
+abbrev pub slash_later : List Bool → List ℕ → ℕ → Bool
+slash_later ok s i =
+    any_up_to (length s - i) (λ m. ltb 0 m && (eqb (get_or s (i + m - 1) 0) 47 && get_or ok (length s - (i + m)) false))
+
+-- ---- Booleans
+
+pub or_assoc3 : (a b c : Bool) → ((a || b) || c) ≡ (a || (b || c))
+or_assoc3 true b c = refl
+or_assoc3 false b c = refl
+
+pub and_or : (b x y : Bool) → ((b && x) || (b && y)) ≡ (b && (x || y))
+and_or true x y = refl
+and_or false x y = refl
+
+pub or_false : (a : Bool) → (a || false) ≡ a
+or_false true = refl
+or_false false = refl
+
+pub and_assoc3 : (a b c : Bool) → ((a && b) && c) ≡ (a && (b && c))
+and_assoc3 true b c = refl
+and_assoc3 false b c = refl
+
+-- ---- `any_up_to`
+
+pub any_cong : (n : ℕ) (f g : ℕ → Bool) → ((m : ℕ) → m ≤ n → f m ≡ g m) → any_up_to n f ≡ any_up_to n g
+any_cong zero f g h = h 0 omega
+any_cong (suc n) f g h =
+  ap (λ x. x || f (suc n)) (any_cong n f g (λ m le. h m omega)) ∙ ap (λ y. any_up_to n g || y) (h (suc n) omega)
+
+pub any_shift : (n : ℕ) (f : ℕ → Bool) → any_up_to (suc n) f ≡ (f 0 || any_up_to n (λ m. f (suc m)))
+any_shift zero f = refl
+any_shift (suc n) f =
+  ap (λ x. x || f (suc (suc n))) (any_shift n f) ∙ or_assoc3 (f 0) (any_up_to n (λ m. f (suc m))) (f (suc (suc n)))
+
+pub any_and : (n : ℕ) (b : Bool) (f : ℕ → Bool) → any_up_to n (λ m. b && f m) ≡ (b && any_up_to n f)
+any_and zero b f = refl
+any_and (suc n) b f = ap (λ x. x || (b && f (suc n))) (any_and n b f) ∙ and_or b (any_up_to n f) (f (suc n))
+
+pub any_zero : (n : ℕ) (f : ℕ → Bool) → ((m : ℕ) → 0 < m → m ≤ n → f m ≡ false) → any_up_to n f ≡ f 0
+any_zero zero f h = refl
+any_zero (suc n) f h =
+  ap (λ x. x || f (suc n)) (any_zero n f (λ m p q. h m p omega)) ∙ ap (λ y. f 0 || y) (h (suc n) omega omega)
+  ∙ or_false (f 0)
+
+pub any_pos : (d : ℕ) (f : ℕ → Bool) → any_up_to d f ≡ (f 0 || any_up_to d (λ m. ltb 0 m && f m))
+any_pos zero f = sym (or_false (f 0))
+any_pos (suc d) f =
+  any_shift d f
+  ∙ ap (λ y. f 0 || y)
+      (any_cong d (λ m. f (suc m)) (λ m. ltb 0 (suc m) && f (suc m)) (λ m le. rw (let t : ltb 0 (suc m) ≡ true = grind in t) refl))
+  ∙ ap (λ y. f 0 || y) (sym (any_shift d (λ m. ltb 0 m && f m)))
+
+-- ---- Slices
+
+pub slice_cons : (s : List ℕ) (i m : ℕ) → i < length s → slice s i (suc m) ≡ (get_or s i 0 ∷ slice s (suc i) m)
+slice_cons s i m h = ap (λ l. take (suc m) l) (drop-eq-get_or-cons s i 0 h)
+
+pub length_slice : (s : List ℕ) (i m : ℕ) → i + m ≤ length s → length (slice s i m) ≡ m
+length_slice s i m h = omega lengths
+
+-- The last byte of a slice
+pub ends_slash_slice : (m : ℕ) (s : List ℕ) (i : ℕ) → i + m < length s
+    → ends_slash (slice s i (suc m)) ≡ eqb (get_or s (i + m) 0) 47
+ends_slash_slice zero s i h =
+  let e : i ≡ i + 0 = omega in
+  ap ends_slash (slice_cons s i 0 omega) ∙ ap (λ j. eqb (get_or s j 0) 47) e
+ends_slash_slice (suc m) s i h =
+  let whole : slice s i (suc (suc m)) ≡ (get_or s i 0 ∷ slice s (suc i) (suc m)) = slice_cons s i (suc m) omega in
+  let more : ends_slash (get_or s i 0 ∷ slice s (suc i) (suc m)) ≡ ends_slash (slice s (suc i) (suc m)) =
+      let z : eqb (suc m) 0 ≡ false = grind in
+      rw (length_slice s (suc i) (suc m) omega, z) refl in
+  let e : suc i + m ≡ i + suc m = omega in
+  ap ends_slash whole ∙ more ∙ ends_slash_slice m s (suc i) omega ∙ ap (λ j. eqb (get_or s j 0) 47) e
+
+-- ---- One step
+
+mod _ (ci sep : Bool) (ok : List Bool) (s : List ℕ) where
+
+  -- At the end of the path, a token can only match nothing
+  pub after_end : (t : Tok) → after ci sep t ok s (length s) ≡ (piece ci sep t [] && get_or ok 0 false)
+  after_end t =
+    let e1 : length s - length s ≡ 0 = omega in
+    let e2 : length s - (length s + 0) ≡ 0 = omega in
+    ap (λ n. any_up_to n (λ m. piece ci sep t (slice s (length s) m) && get_or ok (length s - (length s + m)) false))
+      e1
+    ∙ ap (λ j. piece ci sep t [] && get_or ok j false) e2
+
+  -- Before the end: what the token matches with nothing, or with the byte here and some after it
+  pub after_cons : (t : Tok) (i : ℕ) → i < length s
+      → after ci sep t ok s i
+        ≡ ((piece ci sep t [] && get_or ok (length s - i) false)
+           || any_up_to (length s - suc i)
+                (λ m. piece ci sep t (get_or s i 0 ∷ slice s (suc i) m) && get_or ok (length s - (suc i + m)) false))
+  after_cons t i h =
+    let e1 : length s - i ≡ suc (length s - suc i) = omega in
+    let e2 : length s - (i + 0) ≡ length s - i = omega in
+    let f : ℕ → Bool = λ m. piece ci sep t (slice s i m) && get_or ok (length s - (i + m)) false in
+    ap (λ n. any_up_to n f) e1
+    ∙ any_shift (length s - suc i) f
+    ∙ ap (λ x. x || any_up_to (length s - suc i) (λ m. f (suc m)))
+        (ap (λ j. piece ci sep t [] && get_or ok j false) e2)
+    ∙ ap (λ y. (piece ci sep t [] && get_or ok (length s - i) false) || y)
+        (any_cong (length s - suc i) (λ m. f (suc m))
+          (λ m. piece ci sep t (get_or s i 0 ∷ slice s (suc i) m) && get_or ok (length s - (suc i + m)) false)
+          (λ m le. ap (λ x. piece ci sep t x && get_or ok (length s - (i + suc m)) false) (slice_cons s i m h)
+            ∙ ap (λ j. piece ci sep t (get_or s i 0 ∷ slice s (suc i) m) && get_or ok j false)
+                (let e3 : length s - (i + suc m) ≡ length s - (suc i + m) = omega in e3)))
+
+  -- The accumulators of the matcher, read from the byte after `i`
+  pub later_shift : (i : ℕ) → i < length s
+      → later_ok ok s i ≡ any_up_to (length s - suc i) (λ m. get_or ok (length s - (suc i + m)) false)
+  later_shift i h =
+    let e1 : length s - i ≡ suc (length s - suc i) = omega in
+    let f : ℕ → Bool = λ m. ltb 0 m && get_or ok (length s - (i + m)) false in
+    ap (λ n. any_up_to n f) e1 ∙ any_shift (length s - suc i) f
+    ∙ any_cong (length s - suc i) (λ m. f (suc m)) (λ m. get_or ok (length s - (suc i + m)) false)
+        (λ m le. let t : ltb 0 (suc m) ≡ true = grind in
+                 let e : length s - (i + suc m) ≡ length s - (suc i + m) = omega in
+                 rw (t, e) refl)
+
+  pub slash_shift : (i : ℕ) → i < length s
+      → slash_later ok s i
+        ≡ any_up_to (length s - suc i) (λ m. eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false)
+  slash_shift i h =
+    let e1 : length s - i ≡ suc (length s - suc i) = omega in
+    let f : ℕ → Bool = λ m. ltb 0 m && (eqb (get_or s (i + m - 1) 0) 47 && get_or ok (length s - (i + m)) false) in
+    ap (λ n. any_up_to n f) e1 ∙ any_shift (length s - suc i) f
+    ∙ any_cong (length s - suc i) (λ m. f (suc m))
+        (λ m. eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false)
+        (λ m le. let t : ltb 0 (suc m) ≡ true = grind in
+                 let e : length s - (i + suc m) ≡ length s - (suc i + m) = omega in
+                 let e2 : i + suc m - 1 ≡ i + m = omega in
+                 rw (t, e, e2) refl)
+
+  pub later_step : (i : ℕ) → i < length s
+      → later_ok ok s i ≡ (get_or ok (length s - suc i) false || later_ok ok s (suc i))
+  later_step i h =
+    let e : length s - (suc i + 0) ≡ length s - suc i = omega in
+    later_shift i h ∙ any_pos (length s - suc i) (λ m. get_or ok (length s - (suc i + m)) false)
+    ∙ ap (λ j. get_or ok j false || later_ok ok s (suc i)) e
+
+  pub slash_step : (i : ℕ) → i < length s
+      → slash_later ok s i
+        ≡ ((eqb (get_or s i 0) 47 && get_or ok (length s - suc i) false) || slash_later ok s (suc i))
+  slash_step i h =
+    let e : length s - (suc i + 0) ≡ length s - suc i = omega in
+    let e0 : i + 0 ≡ i = omega in
+    let h_ : ℕ → Bool = λ m. eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false in
+    slash_shift i h ∙ any_pos (length s - suc i) h_
+    ∙ ap (λ x. x || any_up_to (length s - suc i) (λ m. ltb 0 m && h_ m)) (rw (e, e0) refl)
+    ∙ ap (λ y. (eqb (get_or s i 0) 47 && get_or ok (length s - suc i) false) || y)
+        (any_cong (length s - suc i) (λ m. ltb 0 m && h_ m)
+          (λ m. ltb 0 m && (eqb (get_or s (suc i + m - 1) 0) 47 && get_or ok (length s - (suc i + m)) false))
+          (λ m le. let e2 : suc i + m - 1 ≡ i + m = omega in rw e2 refl))
+
+  pub later_end : (i : ℕ) → length s ≤ i → later_ok ok s i ≡ false
+  later_end i h = let e : length s - i ≡ 0 = omega in ap (λ n. any_up_to n (λ m. ltb 0 m && get_or ok (length s - (i + m)) false)) e
+
+  pub slash_end : (i : ℕ) → length s ≤ i → slash_later ok s i ≡ false
+  slash_end i h =
+    let e : length s - i ≡ 0 = omega in
+    ap (λ n. any_up_to n (λ m. ltb 0 m && (eqb (get_or s (i + m - 1) 0) 47 && get_or ok (length s - (i + m)) false))) e
+
+  -- Each kind of token, as the matcher computes it
+  pub after_one : (t : Tok) → ((a : List ℕ) → piece ci sep t a ≡ one ci sep t a) → (i : ℕ) → i < length s
+      → after ci sep t ok s i ≡ (byte_ok ci sep t (get_or s i 0) && get_or ok (length s - suc i) false)
+  after_one t same i h =
+    let c : ℕ = get_or s i 0 in
+    let g : ℕ → Bool = λ m. piece ci sep t (c ∷ slice s (suc i) m) && get_or ok (length s - (suc i + m)) false in
+    let rest : any_up_to (length s - suc i) g ≡ g 0 =
+        any_zero (length s - suc i) g (λ m p q.
+          let l : length (slice s (suc i) m) ≡ m = length_slice s (suc i) m omega in
+          let z : eqb m 0 ≡ false = grind in
+          rw (same (c ∷ slice s (suc i) m), l, z) (grind)) in
+    let first : g 0 ≡ (byte_ok ci sep t c && get_or ok (length s - suc i) false) =
+        let e : suc i + 0 ≡ suc i = omega in
+        rw (same (c ∷ slice s (suc i) 0), e) (grind) in
+    let nothing : piece ci sep t [] ≡ false = same [] in
+    after_cons t i h ∙ rw (nothing, rest, first) refl
+
+  pub after_star : (i : ℕ) → i < length s
+      → after ci sep Star ok s i
+        ≡ (get_or ok (length s - i) false || (allowed sep (get_or s i 0) && after ci sep Star ok s (suc i)))
+  after_star i h =
+    after_cons Star i h
+    ∙ ap (λ y. get_or ok (length s - i) false || y)
+        (any_cong (length s - suc i)
+          (λ m. (allowed sep (get_or s i 0) && all_allowed sep (slice s (suc i) m)) && get_or ok (length s - (suc i + m)) false)
+          (λ m. allowed sep (get_or s i 0) && (all_allowed sep (slice s (suc i) m) && get_or ok (length s - (suc i + m)) false))
+          (λ m le. and_assoc3 (allowed sep (get_or s i 0)) (all_allowed sep (slice s (suc i) m)) (get_or ok (length s - (suc i + m)) false))
+         ∙ any_and (length s - suc i) (allowed sep (get_or s i 0))
+            (λ m. all_allowed sep (slice s (suc i) m) && get_or ok (length s - (suc i + m)) false))
+
+  pub after_prefix : (i : ℕ) → i < length s
+      → after ci sep RecPrefix ok s i ≡ (get_or ok (length s - i) false || slash_later ok s i)
+  after_prefix i h =
+    after_cons RecPrefix i h
+    ∙ ap (λ y. get_or ok (length s - i) false || y)
+        (any_cong (length s - suc i) _
+          (λ m. eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false)
+          (λ m le.
+            let z : eqb (suc (length (slice s (suc i) m))) 0 ≡ false = grind in
+            let w : ends_slash (get_or s i 0 ∷ slice s (suc i) m) ≡ eqb (get_or s (i + m) 0) 47 =
+                ap ends_slash (sym (slice_cons s i m h)) ∙ ends_slash_slice m s i omega in
+            rw (z, w) refl)
+         ∙ sym (slash_shift i h))
+
+  pub after_suffix : (i : ℕ) → i < length s
+      → after ci sep RecSuffix ok s i ≡ (eqb (get_or s i 0) 47 && later_ok ok s i)
+  after_suffix i h =
+    after_cons RecSuffix i h
+    ∙ any_and (length s - suc i) (eqb (get_or s i 0) 47) (λ m. get_or ok (length s - (suc i + m)) false)
+    ∙ ap (λ y. eqb (get_or s i 0) 47 && y) (sym (later_shift i h))
+
+  pub after_any : (i : ℕ) → i < length s
+      → after ci sep RecAny ok s i ≡ (eqb (get_or s i 0) 47 && slash_later ok s i)
+  after_any i h =
+    after_cons RecAny i h
+    ∙ any_cong (length s - suc i) _
+        (λ m. eqb (get_or s i 0) 47 && (eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false))
+        (λ m le.
+          let w : ends_slash (get_or s i 0 ∷ slice s (suc i) m) ≡ eqb (get_or s (i + m) 0) 47 =
+              ap ends_slash (sym (slice_cons s i m h)) ∙ ends_slash_slice m s i omega in
+          rw w (and_assoc3 (eqb (get_or s i 0) 47) (eqb (get_or s (i + m) 0) 47) (get_or ok (length s - (suc i + m)) false)))
+    ∙ any_and (length s - suc i) (eqb (get_or s i 0) 47)
+        (λ m. eqb (get_or s (i + m) 0) 47 && get_or ok (length s - (suc i + m)) false)
+    ∙ ap (λ y. eqb (get_or s i 0) 47 && y) (sym (slash_shift i h))
+
+  pub after_all : (i : ℕ) → i < length s
+      → after ci sep All ok s i ≡ (get_or ok (length s - i) false || later_ok ok s i)
+  after_all i h = after_cons All i h ∙ ap (λ y. get_or ok (length s - i) false || y) (sym (later_shift i h))
+
+  -- What the matcher computes at a place before the end is the answer there
+  pub step_value_after : (t : Tok) (i : ℕ) (here next before slash some : Bool) → i < length s
+      → here ≡ get_or ok (length s - i) false
+      → next ≡ get_or ok (length s - suc i) false
+      → before ≡ after ci sep t ok s (suc i)
+      → slash ≡ slash_later ok s i
+      → some ≡ later_ok ok s i
+      → step_value ci sep t here next before (get_or s i 0) slash some ≡ after ci sep t ok s i
+  step_value_after (Byte c) i here next before slash some h p q r u v = rw q (sym (after_one (Byte c) (λ a. refl) i h))
+  step_value_after Any i here next before slash some h p q r u v = rw q (sym (after_one Any (λ a. refl) i h))
+  step_value_after (Class negated ranges) i here next before slash some h p q r u v =
+    rw q (sym (after_one (Class negated ranges) (λ a. refl) i h))
+  step_value_after Star i here next before slash some h p q r u v = rw (p, r) (sym (after_star i h))
+  step_value_after RecPrefix i here next before slash some h p q r u v = rw (p, u) (sym (after_prefix i h))
+  step_value_after RecSuffix i here next before slash some h p q r u v = rw v (sym (after_suffix i h))
+  step_value_after RecAny i here next before slash some h p q r u v = rw u (sym (after_any i h))
+  step_value_after All i here next before slash some h p q r u v = rw (p, v) (sym (after_all i h))
+
+  -- One step more of the matcher
+  pub after_matches : (t : Tok) (ts : List Tok) (i : ℕ) → i ≤ length s
+      → ((k : ℕ) → k ≤ length s → get_or ok k false ≡ matches ci sep ts s (length s - k))
+      → after ci sep t ok s i ≡ matches ci sep (t ∷ ts) s i
+  after_matches t ts i h hk =
+    any_cong (length s - i)
+      (λ m. piece ci sep t (slice s i m) && get_or ok (length s - (i + m)) false)
+      (λ m. piece ci sep t (slice s i m) && matches ci sep ts s (i + m))
+      (λ m le.
+        let e : length s - (length s - (i + m)) ≡ i + m = omega in
+        ap (λ x. piece ci sep t (slice s i m) && x) (hk (length s - (i + m)) omega ∙ ap (λ j. matches ci sep ts s j) e))

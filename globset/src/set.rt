@@ -1,0 +1,215 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Sets of globs. As the crate sorts its globs by strategy, a set here keeps each glob that can only match paths
+//! that end with a given byte in the bucket of that byte, so that one lookup by the last byte of a path finds them;
+//! the other globs are tried in turn. Each glob is then matched by its own strategy.
+
+use crate::parse::Error;
+use crate::{Glob, GlobSet, Tok};
+
+ghost { from native.List use get_elem? };
+ghost { from native.List use get_or };
+
+/// Globs to put in a set, as the crate's `GlobSetBuilder`.
+#[derive(Clone, Debug, Drop)]
+pub struct GlobSetBuilder {
+    globs: Vec<Glob>,
+}
+
+impl GlobSetBuilder {
+    pub fn new() -> GlobSetBuilder {
+        GlobSetBuilder { globs: Vec::new() }
+    }
+
+    /// Adds a glob, which gets the next place.
+    pub fn add(&mut self, glob: Glob) {
+        self.globs.push(glob);
+    }
+
+    /// The set. It can't fail here, but returns a `Result` as in the crate.
+    pub fn build(&self) -> Result<GlobSet, Error> {
+        let globs = self.globs.clone();
+        let parts = index(&globs);
+        Ok(GlobSet { globs, buckets: parts.0, rest: parts.1 })
+    }
+}
+
+/// The byte of a token that is one, or 256.
+fn tok_byte(t: &Tok) -> usize
+    ensures { result ≡ specs.last_tok t.now }
+{
+    match t {
+        Tok::Byte(c) => *c as usize,
+        _ => 256,
+    }
+}
+
+/// The last byte of a path, or 256 for an empty path.
+fn last_key(path: &[u8]) -> usize
+    ensures { result ≡ specs.last_byte path.now }
+{
+    let len = path.len();
+    if len == 0 {
+        return 256;
+    }
+    path[len - 1] as usize
+}
+
+/// The byte that the tokens end with, or 256 if the last token is not a byte.
+fn last_byte_of(seq: &[Tok]) -> usize
+    ensures { result ≡ specs.ends_byte seq.now }
+{
+    let n = seq.len();
+    if n == 0 {
+        return 256;
+    }
+    tok_byte(&seq[n - 1])
+}
+
+/// The buckets and the other globs.
+fn index(globs: &[Glob]) -> (Vec<Vec<usize>>, Vec<usize>)
+    ensures { specs.Indexed globs.now result.0 result.1 }
+{
+    let mut buckets: Vec<Vec<usize>> = Vec::new();
+    let mut b: usize = 0;
+    while b < 256 {
+        buckets.push(Vec::new());
+        b += 1;
+    }
+    let mut rest: Vec<usize> = Vec::new();
+    let n = globs.len();
+    let mut i = 0;
+    while i < n {
+        let g = &globs[i];
+        if g.opts.case_insensitive {
+            rest.push(i);
+        } else {
+            let m = g.seqs.len();
+            let mut k = 0;
+            while k < m {
+                let c = last_byte_of(&g.seqs[k]);
+                if c < 256 {
+                    buckets[c].push(i);
+                } else {
+                    rest.push(i);
+                }
+                k += 1;
+            }
+        }
+        i += 1;
+    }
+    (buckets, rest)
+}
+
+impl GlobSet {
+    /// A set without globs, which matches nothing.
+    pub fn empty() -> GlobSet {
+        GlobSet { globs: Vec::new(), buckets: Vec::new(), rest: Vec::new() }
+    }
+
+    /// For each glob, whether it matches the path: the globs of the path's bucket and the others are tried, and the
+    /// rest can't match.
+    fn hits(&self, path: &[u8]) -> Vec<bool>
+        ensures {
+            (length result ≡ length self.now.globs)
+            × ((g : types.Glob) (j : ℕ) → get_elem? self.now.globs j ≡ Some g
+                → get_or result j false ≡ specs.glob_matches g path.now)
+        }
+    {
+        let n = self.globs.len();
+        let mut hit: Vec<bool> = Vec::new();
+        for _round in 0..n {
+            hit.push(false);
+        }
+        for &i in &self.rest {
+            if i < n && self.globs[i].is_match_bytes(path) {
+                hit[i] = true;
+            }
+        }
+        let key = last_key(path);
+        if key < self.buckets.len() {
+            for &j in &self.buckets[key] {
+                if j < n && self.globs[j].is_match_bytes(path) {
+                    hit[j] = true;
+                }
+            }
+        }
+        hit
+    }
+
+    pub fn len(&self) -> usize {
+        self.globs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.globs.len() == 0
+    }
+
+    /// Whether some glob matches the path.
+    pub fn is_match(&self, path: &str) -> bool
+        ensures { result ≡ specs.any_glob self.now.globs path.now }
+    {
+        self.is_match_bytes(path.as_bytes())
+    }
+
+    pub fn is_match_bytes(&self, path: &[u8]) -> bool
+        ensures { result ≡ specs.any_glob self.now.globs path.now }
+    {
+        for g in &self.globs {
+            if g.is_match_bytes(path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether every glob matches the path. A set without globs matches every path here.
+    pub fn matches_all(&self, path: &str) -> bool
+        ensures { result ≡ specs.all_match self.now.globs path.now }
+    {
+        self.matches_all_bytes(path.as_bytes())
+    }
+
+    pub fn matches_all_bytes(&self, path: &[u8]) -> bool
+        ensures { result ≡ specs.all_match self.now.globs path.now }
+    {
+        for g in &self.globs {
+            if !g.is_match_bytes(path) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The places of the globs that match the path, in order.
+    pub fn matches(&self, path: &str) -> Vec<usize>
+        ensures { result ≡ specs.matching self.now.globs path.now 0 }
+    {
+        self.matches_bytes(path.as_bytes())
+    }
+
+    pub fn matches_bytes(&self, path: &[u8]) -> Vec<usize>
+        ensures { result ≡ specs.matching self.now.globs path.now 0 }
+    {
+        let hit = self.hits(path);
+        let mut out: Vec<usize> = Vec::new();
+        let n = self.globs.len();
+        let mut i = 0;
+        while i < n {
+            if read_hit(&hit, i, &self.globs[i], path) {
+                out.push(i);
+            }
+            i += 1;
+        }
+        out
+    }
+}
+
+/// What the glob gives for the path, as `hit` holds it.
+fn read_hit(hit: &[bool], i: usize, glob: &Glob, path: &[u8]) -> bool
+    requires { (i < length hit.now) × (get_or hit.now i false ≡ specs.glob_matches glob.now path.now) }
+    ensures { result ≡ specs.glob_matches glob.now path.now }
+{
+    hit[i]
+}

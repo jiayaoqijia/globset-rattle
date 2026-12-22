@@ -1,0 +1,309 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! From parsed tokens to the byte tokens that the matcher takes. The crate turns a glob into a regular expression over
+//! bytes; this does the same piece by piece. A group of alternatives is expanded, so a glob becomes one sequence for
+//! each way through its groups.
+
+use crate::matcher;
+use crate::parse::{parse, Error, ErrorKind, PTok};
+use crate::{Glob, GlobOptions, Tok};
+
+/// The most tokens that the sequences of one glob may have in all.
+const MAX_TOKENS: usize = 65536;
+
+/// The UTF-8 bytes of a scalar value.
+fn push_utf8(c: u32, out: &mut Vec<u8>) {
+    let c = c % 0x20_0000;
+    if c < 0x80 {
+        out.push(c as u8);
+    } else if c < 0x800 {
+        out.push((0xC0 + c / 64) as u8);
+        out.push((0x80 + c % 64) as u8);
+    } else if c < 0x1_0000 {
+        out.push((0xE0 + c / 4096) as u8);
+        out.push((0x80 + (c / 64) % 64) as u8);
+        out.push((0x80 + c % 64) as u8);
+    } else {
+        out.push((0xF0 + c / 262144) as u8);
+        out.push((0x80 + (c / 4096) % 64) as u8);
+        out.push((0x80 + (c / 64) % 64) as u8);
+        out.push((0x80 + c % 64) as u8);
+    }
+}
+
+/// A range of a class, as the crate writes it in a regular expression over bytes: the bytes of `lo`, `-`, and the
+/// bytes of `hi`, so that only the last byte of `lo` and the first of `hi` make a range.
+fn push_range(lo: u32, hi: u32, items: &mut Vec<(u8, u8)>) {
+    let mut a: Vec<u8> = Vec::new();
+    push_utf8(lo, &mut a);
+    if lo == hi {
+        for &x in &a {
+            items.push((x, x));
+        }
+        return;
+    }
+    let mut b: Vec<u8> = Vec::new();
+    push_utf8(hi, &mut b);
+    let na = a.len();
+    let nb = b.len();
+    if na == 0 || nb == 0 {
+        return;
+    }
+    for i in 0..na - 1 {
+        items.push((a[i], a[i]));
+    }
+    items.push((a[na - 1], b[0]));
+    for j in 1..nb {
+        items.push((b[j], b[j]));
+    }
+}
+
+/// A class, with the crate's handling of `/` under `literal_separator`.
+fn class_tok(negated: bool, ranges: &[(u32, u32)], sep: bool) -> Tok {
+    let mut items: Vec<(u8, u8)> = Vec::new();
+    for &r in ranges {
+        let lo = r.0;
+        let hi = r.1;
+        if sep && !negated {
+            if lo > 47 || hi < 47 {
+                push_range(lo, hi, &mut items);
+            } else if lo == 47 && hi == 47 {
+            } else if lo == 47 {
+                push_range(48, hi, &mut items);
+            } else if hi == 47 {
+                push_range(lo, 46, &mut items);
+            } else {
+                push_range(lo, 46, &mut items);
+                push_range(48, hi, &mut items);
+            }
+        } else {
+            push_range(lo, hi, &mut items);
+        }
+    }
+    Tok::Class(negated, items)
+}
+
+/// The byte tokens of one parsed token that is not a group.
+fn piece_of(t: &PTok, opts: &GlobOptions) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::new();
+    match t {
+        PTok::Literal(c) => {
+            let mut bytes: Vec<u8> = Vec::new();
+            push_utf8(*c, &mut bytes);
+            for &b in &bytes {
+                out.push(Tok::Byte(b));
+            }
+        }
+        PTok::Any => out.push(Tok::Any),
+        PTok::ZeroOrMore => out.push(Tok::Star),
+        PTok::RecursivePrefix => out.push(Tok::RecPrefix),
+        PTok::RecursiveSuffix => out.push(Tok::RecSuffix),
+        PTok::RecursiveZeroOrMore => out.push(Tok::RecAny),
+        PTok::Class(negated, ranges) => out.push(class_tok(*negated, ranges, opts.literal_separator)),
+        _ => {}
+    }
+    out
+}
+
+/// The number of tokens in all.
+fn total(seqs: &[Vec<Tok>]) -> usize {
+    let mut n: usize = 0;
+    for s in seqs {
+        n = n.saturating_add(s.len());
+    }
+    n
+}
+
+/// Each sequence followed by each alternative.
+fn product(before: &[Vec<Tok>], alts: &[Vec<Tok>]) -> Result<Vec<Vec<Tok>>, ErrorKind> {
+    let mut out: Vec<Vec<Tok>> = Vec::new();
+    let mut size: usize = 0;
+    for a in before {
+        for b in alts {
+            size = size.saturating_add(a.len()).saturating_add(b.len()).saturating_add(1);
+            if size > MAX_TOKENS {
+                return Err(ErrorKind::TooManyAlternatives);
+            }
+            let mut s: Vec<Tok> = Vec::new();
+            for t in a {
+                s.push(t.clone());
+            }
+            for t in b {
+                s.push(t.clone());
+            }
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// An open group: the sequences before it, and the alternatives of its branches so far.
+#[derive(Drop)]
+struct Frame {
+    before: Vec<Vec<Tok>>,
+    before_nonempty: bool,
+    alts: Vec<Vec<Tok>>,
+    kept: bool,
+}
+
+fn one_empty() -> Vec<Vec<Tok>> {
+    let mut v: Vec<Vec<Tok>> = Vec::new();
+    v.push(Vec::new());
+    v
+}
+
+/// The sequences of a parsed glob. A branch of a group whose regular expression in the crate would be empty is left
+/// out unless `empty_alternates` is on, and a group with no branch left matches nothing more, as in the crate.
+pub(crate) fn expand(toks: &[PTok], opts: &GlobOptions) -> Result<Vec<Vec<Tok>>, ErrorKind> {
+    if toks.len() == 1 && toks[0] == PTok::RecursivePrefix {
+        let mut v: Vec<Vec<Tok>> = Vec::new();
+        let mut s: Vec<Tok> = Vec::new();
+        s.push(Tok::All);
+        v.push(s);
+        return Ok(v);
+    }
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut cur: Vec<Vec<Tok>> = one_empty();
+    let mut cur_nonempty = false;
+    for t in toks {
+        match t {
+            PTok::Open => {
+                frames.push(Frame { before: cur, before_nonempty: cur_nonempty, alts: Vec::new(), kept: false });
+                cur = one_empty();
+                cur_nonempty = false;
+            }
+            PTok::Sep => {
+                match frames.pop() {
+                    Some(mut f) => {
+                        if cur_nonempty || opts.empty_alternates {
+                            for s in cur {
+                                f.alts.push(s);
+                            }
+                            f.kept = true;
+                        }
+                        frames.push(f);
+                    }
+                    None => {}
+                }
+                cur = one_empty();
+                cur_nonempty = false;
+            }
+            PTok::Close => {
+                match frames.pop() {
+                    Some(mut f) => {
+                        if cur_nonempty || opts.empty_alternates {
+                            for s in cur {
+                                f.alts.push(s);
+                            }
+                            f.kept = true;
+                        }
+                        if f.kept {
+                            cur = product(&f.before, &f.alts)?;
+                            cur_nonempty = true;
+                        } else {
+                            cur = f.before;
+                            cur_nonempty = f.before_nonempty;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            _ => {
+                let p = piece_of(t, opts);
+                let mut next: Vec<Vec<Tok>> = Vec::new();
+                for s in &cur {
+                    let mut s2: Vec<Tok> = s.clone();
+                    for x in &p {
+                        s2.push(x.clone());
+                    }
+                    next.push(s2);
+                }
+                cur = next;
+                cur_nonempty = true;
+                if total(&cur) > MAX_TOKENS {
+                    return Err(ErrorKind::TooManyAlternatives);
+                }
+            }
+        }
+    }
+    Ok(cur)
+}
+
+/// A glob with options, as the crate's `GlobBuilder`. The options are set by value, so calls chain as in the crate.
+#[derive(Clone, Debug, Drop)]
+pub struct GlobBuilder {
+    glob: String,
+    opts: GlobOptions,
+}
+
+impl GlobBuilder {
+    pub fn new(glob: &str) -> GlobBuilder {
+        GlobBuilder { glob: glob.to_string(), opts: GlobOptions::default() }
+    }
+
+    /// Whether letters match in either case. Off by default.
+    pub fn case_insensitive(mut self, yes: bool) -> GlobBuilder {
+        self.opts.case_insensitive = yes;
+        self
+    }
+
+    /// Whether `*` and `?` stop at `/`. Off by default.
+    pub fn literal_separator(mut self, yes: bool) -> GlobBuilder {
+        self.opts.literal_separator = yes;
+        self
+    }
+
+    /// Whether `\` escapes the next character. On by default, as on Unix.
+    pub fn backslash_escape(mut self, yes: bool) -> GlobBuilder {
+        self.opts.backslash_escape = yes;
+        self
+    }
+
+    /// Whether an empty branch of a group, as in `foo{,.txt}`, matches nothing. Off by default.
+    pub fn empty_alternates(mut self, yes: bool) -> GlobBuilder {
+        self.opts.empty_alternates = yes;
+        self
+    }
+
+    /// Whether a `[` without `]` is a literal `[`. Off by default.
+    pub fn allow_unclosed_class(mut self, yes: bool) -> GlobBuilder {
+        self.opts.allow_unclosed_class = yes;
+        self
+    }
+
+    /// The glob, parsed and compiled.
+    pub fn build(&self) -> Result<Glob, Error> {
+        let toks = parse(&self.glob, &self.opts)?;
+        match expand(&toks, &self.opts) {
+            Ok(seqs) => Ok(Glob { glob: self.glob.clone(), opts: self.opts, seqs }),
+            Err(kind) => Err(Error { glob: self.glob.clone(), kind }),
+        }
+    }
+}
+
+impl Glob {
+    /// A glob with the default options.
+    pub fn new(glob: &str) -> Result<Glob, Error> {
+        GlobBuilder::new(glob).build()
+    }
+
+    /// The text it was made from.
+    pub fn glob(&self) -> &str {
+        &self.glob
+    }
+
+    /// Whether it matches the whole path.
+    pub fn is_match(&self, path: &str) -> bool
+        ensures { result ≡ specs.glob_matches self.now path.now }
+    {
+        self.is_match_bytes(path.as_bytes())
+    }
+
+    /// Whether it matches the whole path, given as bytes, as the crate's `Candidate::from_bytes`.
+    pub fn is_match_bytes(&self, path: &[u8]) -> bool
+        ensures { result ≡ specs.glob_matches self.now path.now }
+    {
+        matcher::some_matches(self.opts.case_insensitive, self.opts.literal_separator, &self.seqs, path)
+    }
+}

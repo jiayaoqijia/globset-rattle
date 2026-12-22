@@ -1,0 +1,43 @@
+// Copyright 2026 The globset-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Matches a few paths against globs, one at a time and as a set, with a contract on the function that decides.
+
+#![targets("x86_64-linux")]
+
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+
+ghost { from Rattle.globset.specs use any_glob };
+
+/// Whether a path is ignored: some glob of the set matches the whole path.
+#[total]
+pub fn ignored(set: &GlobSet, path: &str) -> bool
+    ensures { result ≡ any_glob set.now.globs path.now }
+{
+    set.is_match(path)
+}
+
+#[unconfined]
+fn main() {
+    let rust = Glob::new("*.rs").unwrap();
+    println!("{} {}", rust.is_match("src/main.rs"), rust.is_match("README.md"));        // true false
+
+    // With `literal_separator`, `*` stops at `/`
+    let top = GlobBuilder::new("*.rs").literal_separator(true).build().unwrap();
+    println!("{} {}", top.is_match("main.rs"), top.is_match("src/main.rs"));            // true false
+
+    let mut b = GlobSetBuilder::new();
+    b.add(Glob::new("**/*.{c,h}").unwrap());
+    b.add(Glob::new("target/**").unwrap());
+    b.add(Glob::new("[!.]*.toml").unwrap());
+    let set = b.build().unwrap();
+    println!("{:?}", set.matches("src/lib/util.h"));                                    // [0]
+    println!("{:?}", set.matches("target/debug/app"));                                  // [1]
+    println!("{:?}", set.matches("Cargo.toml"));                                        // [2]
+    println!("{}", ignored(&set, "docs/guide.md"));                                     // false
+
+    match Glob::new("src/{a,b") {
+        Ok(_) => println!("parsed"),
+        Err(e) => println!("{}", e.message()),
+    }
+}
