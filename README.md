@@ -454,7 +454,7 @@ crate would make is tested, not proved.
 ### Can a glob make matching slow?
 
 Not in the way of backtracking. Matching takes time in proportion to the tokens times the length of the path, so a long
-glob against a long path takes long: 8,192 tokens and as many bytes took 0.7 s. Compiling a glob takes time that grows
+glob against a long path takes long: 8,192 tokens and a path of 16,384 bytes took 0.7 s. Compiling a glob takes time that grows
 with the square of its length. Groups of alternatives multiply the
 sequences, and a glob is refused when they would hold more than 65,536 tokens.
 
