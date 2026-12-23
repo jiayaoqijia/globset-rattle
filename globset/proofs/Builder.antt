@@ -1,0 +1,30 @@
+-- Copyright 2026 The globset-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A set has the globs of its builder: a derived clone of a glob is equal to it.
+from RattleGenerated.Prelude use ThisTarget
+mod Builder ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Traits.Clone use IsEquality, all_equal
+from Rattle.globset.contracts use Glob-Value, Glob-impl-Clone-members
+from Rattle.globset.crate.needs use set-impl-GlobSetBuilder-build-returns-goal
+from std.Option use Option, none, some
+from std.Path use refl
+
+abbrev IsSome : {P : Type 0} → Option P → Type 0
+IsSome none = ⊥
+IsSome (some _) = Unit {0}
+
+pub law : {P : Type 0} (o : Option P) → IsSome o → P
+law none never = absurd never
+law (some p) _ = p
+
+-- The derived `exact` of `Glob` computes to a proof, since each field's clone is exact.
+pub glob_clone_equal {𝓁} : IsEquality (Glob-impl-Clone-members {𝓁}).is_clone
+glob_clone_equal = law (Glob-impl-Clone-members {𝓁}).exact tt
+
+pub set-impl-GlobSetBuilder-build-returns {𝓁} : set-impl-GlobSetBuilder-build-returns-goal {𝓁}
+set-impl-GlobSetBuilder-build-returns known =
+    (record { globs = known.clone-globs.result; buckets = known.index-parts.result.0; rest = known.index-parts.result.1 },
+      refl,
+      all_equal (glob_clone_equal {𝓁}) known.args.self.now.globs known.clone-globs.result known.clone-globs.ensures.value)

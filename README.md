@@ -45,8 +45,11 @@
 > nobody has audited this code for security. The interface may change without notice.
 
 > [!IMPORTANT]
-> **Tested, but not proved:** that the parser reads a glob as the crate does, and so that a glob's tokens are the
-> crate's regular expression. The parser is proved not to panic.
+> **Proved:** a glob matches a path exactly when its tokens say so, a set answers as its globs do, and a set has the
+> globs that were added to its builder, in that order; `GlobSetBuilder::build` always gives Ok. A glob that
+> `GlobBuilder::build` or `Glob::new` gives has the builder's text and options. **Tested, but not proved:** that the
+> parser reads a glob as the crate does, so which tokens a glob gets, and when `GlobBuilder::build` and `Glob::new` give
+> an error. The parser is proved not to panic.
 > **Missing:** `GlobMatcher`, `Candidate`, `Glob::regex`, serde, and of the crate's strategies, its prefilter by
 > Aho-Corasick and its `RegexSet`. The [whole list](#what-is-missing) is below.
 > **Limits:** as in the crate, `?` and a class stand for one byte, so they don't match a letter such as `é`, which has
@@ -198,6 +201,13 @@ flowchart LR
 
 | Function | Its contract |
 |:--|:--|
+| `GlobSetBuilder::new()`, `GlobSet::empty()` | No globs: `result.globs ≡ []` |
+| `GlobSetBuilder::add(glob)` | `self.new.globs ≡ self.old.globs ++ [ glob ]`: the old globs, then the new one |
+| `GlobSetBuilder::build()` | Always Ok, with the builder's globs: `(set : GlobSet) × (result ≡ Ok set) × (set.globs ≡ self.globs)` |
+| `GlobSet::len()`, `is_empty()` | `length self.globs`, and whether it is 0 |
+| `GlobOptions::default()`, `GlobBuilder::new(glob)` | The crate's options on Unix: only `backslash_escape` is on. The builder has the text `glob` |
+| `GlobBuilder::case_insensitive(yes)` and the other four options | The same text, and the options with that one set to `yes` |
+| `GlobBuilder::build()`, `Glob::new(glob)` | A glob that it gives has the builder's text and options. When it gives an error is tested only |
 | `Glob::is_match(path)`, `is_match_bytes` | `result ≡ glob_matches self path`: one of the glob's sequences of tokens matches the whole path |
 | `GlobSet::is_match`, `is_match_bytes` | `result ≡ any_glob self.globs path` |
 | `GlobSet::matches_all`, `matches_all_bytes` | `result ≡ all_match self.globs path` |
@@ -206,6 +216,10 @@ flowchart LR
 | Inside: `GlobSet`'s fields | The invariant `Indexed globs buckets rest`: a glob that matches a path is in `rest` or in the bucket of the path's last byte |
 
 Everything in the library ends, and nothing panics or overflows, for every input.
+
+The clone of a glob that `build` makes is proved equal to it, from the `Clone` that Rattle derives for `Glob`, so the
+set's globs are the builder's globs themselves. [`example`](example/src/main.rt) builds a set of two globs and proves,
+with no lemma of its own, that it matches a path exactly when one of the two does.
 
 ### What the proofs rest on
 
@@ -360,7 +374,7 @@ The proved program replays 40,000 cases, and compares each with what the Rust cr
 The [quickstart](#quickstart) has the commands.
 
 <details>
-<summary><b>Thirty planted bugs: the build refused the twenty-eight in proved parts, and the tests found the other two</b></summary>
+<summary><b>Thirty-eight planted bugs: the build refused the thirty-six in proved parts, and the tests found the other two</b></summary>
 
 A contract can be proved and still say too little. As a check on that, these bugs were planted one at a time, and the
 build refused each of them:
@@ -393,6 +407,14 @@ build refused each of them:
 - the index puts every glob that ends with a byte in the bucket of byte 0
 - the last byte of a path is taken from its start
 - the bucket of byte 255 is never looked at
+- `GlobSetBuilder::add` does nothing
+- `GlobSetBuilder::build` drops the last glob
+- `GlobSetBuilder::build` always gives an error
+- `GlobSet::len` counts one too many
+- `GlobSet::is_empty` is the wrong way round
+- `GlobBuilder::case_insensitive` sets the other value
+- `GlobBuilder::build` gives the glob the default options instead of the builder's
+- `GlobOptions::default` turns `backslash_escape` off
 
 The build accepts two bugs in parts that no contract speaks of, and the vector test finds each: the parser reads `?` as
 `*` (375 cases fail), and a class range from a character outside ASCII ends one byte short (91 fail).

@@ -7,7 +7,7 @@
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 
-ghost { from Rattle.globset.specs use any_glob };
+ghost { from Rattle.globset.specs use any_glob, glob_matches };
 
 /// Whether a path is ignored: some glob of the set matches the whole path.
 #[total]
@@ -15,6 +15,21 @@ pub fn ignored(set: &GlobSet, path: &str) -> bool
     ensures { result ≡ any_glob set.now.globs path.now }
 {
     set.is_match(path)
+}
+
+/// A set built from two globs matches a path exactly when one of the two does. The builder's contracts say which globs
+/// the set has, so this needs no proof beyond the default tactic's.
+#[total]
+pub fn either(first: Glob, second: Glob, path: &str) -> bool
+    ensures { result ≡ (glob_matches first path.now || glob_matches second path.now) }
+{
+    let mut b = GlobSetBuilder::new();
+    b.add(first);
+    b.add(second);
+    match b.build() {
+        Ok(set) => set.is_match(path),
+        Err(_) => false,
+    }
 }
 
 #[unconfined]
@@ -35,6 +50,8 @@ fn main() {
     println!("{:?}", set.matches("target/debug/app"));                                  // [1]
     println!("{:?}", set.matches("Cargo.toml"));                                        // [2]
     println!("{}", ignored(&set, "docs/guide.md"));                                     // false
+    let docs = either(Glob::new("*.md").unwrap(), Glob::new("docs/**").unwrap(), "docs/guide.txt");
+    println!("{}", docs);                                                               // true
 
     match Glob::new("src/{a,b") {
         Ok(_) => println!("parsed"),

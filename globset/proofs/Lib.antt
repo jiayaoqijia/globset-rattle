@@ -8,6 +8,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Steps
 pub mod Fast
 pub mod Index
+pub mod Builder
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto

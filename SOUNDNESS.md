@@ -27,6 +27,15 @@ one does, and `matches` gives the places of those that match, in order, as defin
 byte of the path, and at those of no bucket. Every `GlobSet` holds, as an invariant that the builder proves, that this
 leaves out no glob that matches ([`globset/proofs/Index.antt`](globset/proofs/Index.antt)).
 
+**A set has the globs of its builder.** `GlobSetBuilder::new` and `GlobSet::empty` have no globs, `add` puts the
+glob after the others, and `build` always gives Ok with the builder's globs in the same order. `build` clones them, and
+the clone is proved equal, from the `Clone` that Rattle derives for `Glob`. `len` and `is_empty` say how many there
+are. So a caller can prove what a set that it built matches, as [`example`](example/src/main.rt) does.
+
+**A glob has the text and options it was built with.** `GlobOptions::default` and `GlobBuilder::new` give the crate's
+options on Unix, each option setter changes its one option, and a glob that `GlobBuilder::build` or `Glob::new` gives
+has the builder's text and options. Which tokens it gets, and when the result is an error, are only tested.
+
 **All of it ends, and nothing panics or overflows**, for every input, the parser included. The crate is total.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
@@ -43,7 +52,7 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Does the parser read a glob as the crate does? | The vector test compares the errors and the matches of 30,000 random globs. The parser is proved not to panic |
+| Does the parser read a glob as the crate does, and when does `Glob::new` give an error? | The vector test compares the errors and the matches of 30,000 random globs. The parser is proved not to panic |
 | Are the tokens of a glob the crate's regular expression? | The same test. The translation of classes with characters outside ASCII into byte ranges follows the crate's text of the expression, and is tested |
 | Does a set give the crate's answers? | The vector test, on 10,000 sets |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved. A glob that fits a strategy takes time in proportion to the length of its literal; others, the tokens times the length of the path |
