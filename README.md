@@ -53,7 +53,9 @@
 > **Missing:** `GlobMatcher`, `Candidate`, `Glob::regex`, serde, and of the crate's strategies, its prefilter by
 > Aho-Corasick and its `RegexSet`. The [whole list](#what-is-missing) is below.
 > **Limits:** as in the crate, `?` and a class stand for one byte, so they don't match a letter such as `é`, which has
-> two bytes in UTF-8. The contracts speak of the answers, not of the time a call takes. A glob that fits none of the
+> two bytes in UTF-8. The contracts speak of the answers, not of the time a call takes. Compiling
+> a glob takes time that grows with the square of its length: 8,192 characters, `a*` again and again, took 0.28 s. So limit
+> the length of a glob from a stranger. A glob that fits none of the
 > strategies is matched one token at a time, a pass over the path for each, and is then several times slower than the
 > crate.
 
@@ -451,7 +453,9 @@ crate would make is tested, not proved.
 
 ### Can a glob make matching slow?
 
-No. Matching takes time in proportion to the tokens times the length of the path. Groups of alternatives multiply the
+Not in the way of backtracking. Matching takes time in proportion to the tokens times the length of the path, so a long
+glob against a long path takes long: 8,192 tokens and as many bytes took 0.7 s. Compiling a glob takes time that grows
+with the square of its length. Groups of alternatives multiply the
 sequences, and a glob is refused when they would hold more than 65,536 tokens.
 
 ### Is it ready for production?
