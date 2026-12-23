@@ -238,42 +238,56 @@ pub struct GlobBuilder {
 }
 
 impl GlobBuilder {
-    pub fn new(glob: &str) -> GlobBuilder {
+    pub fn new(glob: &str) -> GlobBuilder
+        ensures { (result.glob ≡ glob.now) × specs.IsDefault result.opts }
+    {
         GlobBuilder { glob: glob.to_string(), opts: GlobOptions::default() }
     }
 
     /// Whether letters match in either case. Off by default.
-    pub fn case_insensitive(mut self, yes: bool) -> GlobBuilder {
+    pub fn case_insensitive(mut self, yes: bool) -> GlobBuilder
+        ensures { (result.glob ≡ self.glob) × (result.opts ≡ record self.opts { case_insensitive = yes }) }
+    {
         self.opts.case_insensitive = yes;
         self
     }
 
     /// Whether `*` and `?` stop at `/`. Off by default.
-    pub fn literal_separator(mut self, yes: bool) -> GlobBuilder {
+    pub fn literal_separator(mut self, yes: bool) -> GlobBuilder
+        ensures { (result.glob ≡ self.glob) × (result.opts ≡ record self.opts { literal_separator = yes }) }
+    {
         self.opts.literal_separator = yes;
         self
     }
 
     /// Whether `\` escapes the next character. On by default, as on Unix.
-    pub fn backslash_escape(mut self, yes: bool) -> GlobBuilder {
+    pub fn backslash_escape(mut self, yes: bool) -> GlobBuilder
+        ensures { (result.glob ≡ self.glob) × (result.opts ≡ record self.opts { backslash_escape = yes }) }
+    {
         self.opts.backslash_escape = yes;
         self
     }
 
     /// Whether an empty branch of a group, as in `foo{,.txt}`, matches nothing. Off by default.
-    pub fn empty_alternates(mut self, yes: bool) -> GlobBuilder {
+    pub fn empty_alternates(mut self, yes: bool) -> GlobBuilder
+        ensures { (result.glob ≡ self.glob) × (result.opts ≡ record self.opts { empty_alternates = yes }) }
+    {
         self.opts.empty_alternates = yes;
         self
     }
 
     /// Whether a `[` without `]` is a literal `[`. Off by default.
-    pub fn allow_unclosed_class(mut self, yes: bool) -> GlobBuilder {
+    pub fn allow_unclosed_class(mut self, yes: bool) -> GlobBuilder
+        ensures { (result.glob ≡ self.glob) × (result.opts ≡ record self.opts { allow_unclosed_class = yes }) }
+    {
         self.opts.allow_unclosed_class = yes;
         self
     }
 
-    /// The glob, parsed and compiled.
-    pub fn build(&self) -> Result<Glob, Error> {
+    /// The glob, parsed and compiled. A glob that it gives has the builder's text and options.
+    pub fn build(&self) -> Result<Glob, Error>
+        ensures { (g : types.Glob) → result ≡ Ok g → (g.glob ≡ self.now.glob) × (g.opts ≡ self.now.opts) }
+    {
         let toks = parse(&self.glob, &self.opts)?;
         match expand(&toks, &self.opts) {
             Ok(seqs) => Ok(Glob { glob: self.glob.clone(), opts: self.opts, seqs }),
@@ -284,12 +298,16 @@ impl GlobBuilder {
 
 impl Glob {
     /// A glob with the default options.
-    pub fn new(glob: &str) -> Result<Glob, Error> {
+    pub fn new(glob: &str) -> Result<Glob, Error>
+        ensures { (g : types.Glob) → result ≡ Ok g → (g.glob ≡ glob.now) × specs.IsDefault g.opts }
+    {
         GlobBuilder::new(glob).build()
     }
 
     /// The text it was made from.
-    pub fn glob(&self) -> &str {
+    pub fn glob(&self) -> &str
+        ensures { result.now ≡ self.now.glob }
+    {
         &self.glob
     }
 

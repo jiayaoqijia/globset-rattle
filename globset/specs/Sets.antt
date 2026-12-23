@@ -4,7 +4,7 @@
 -- What a glob and a set of globs match.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
-from Rattle.globset.types use Glob, Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
+from Rattle.globset.types use Glob, GlobOptions, Tok, Byte, Any, Star, Class, RecPrefix, RecSuffix, RecAny, All
 from Rattle.globset.specs.Match use some_matches
 from std.List use List, [], ◌++◌, ◌∷◌
 from RattleGenerated.Prelude use ◌&&◌, ◌||◌, cond
@@ -16,6 +16,12 @@ from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 
 -- Whether the glob matches the path `s`, with its options
+-- The crate's options on Unix: `\` escapes, and nothing else is on.
+abbrev pub IsDefault : GlobOptions → Type 0
+IsDefault o =
+    (o.case_insensitive ≡ false) × (o.literal_separator ≡ false) × (o.backslash_escape ≡ true)
+    × (o.empty_alternates ≡ false) × (o.allow_unclosed_class ≡ false)
+
 abbrev pub glob_matches : Glob → List ℕ → Bool
 glob_matches g s = some_matches g.opts.case_insensitive g.opts.literal_separator g.seqs s
 

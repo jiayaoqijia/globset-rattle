@@ -18,17 +18,23 @@ pub struct GlobSetBuilder {
 }
 
 impl GlobSetBuilder {
-    pub fn new() -> GlobSetBuilder {
+    pub fn new() -> GlobSetBuilder
+        ensures { result.globs ≡ [] }
+    {
         GlobSetBuilder { globs: Vec::new() }
     }
 
     /// Adds a glob, which gets the next place.
-    pub fn add(&mut self, glob: Glob) {
+    pub fn add(&mut self, glob: Glob)
+        ensures { self.new.globs ≡ self.old.globs ++ [ glob ] }
+    {
         self.globs.push(glob);
     }
 
     /// The set. It can't fail here, but returns a `Result` as in the crate.
-    pub fn build(&self) -> Result<GlobSet, Error> {
+    pub fn build(&self) -> Result<GlobSet, Error>
+        ensures { (set : types.GlobSet) × (result ≡ Ok set) × (set.globs ≡ self.now.globs) }
+    {
         let globs = self.globs.clone();
         let parts = index(&globs);
         Ok(GlobSet { globs, buckets: parts.0, rest: parts.1 })
@@ -104,7 +110,9 @@ fn index(globs: &[Glob]) -> (Vec<Vec<usize>>, Vec<usize>)
 
 impl GlobSet {
     /// A set without globs, which matches nothing.
-    pub fn empty() -> GlobSet {
+    pub fn empty() -> GlobSet
+        ensures { result.globs ≡ [] }
+    {
         GlobSet { globs: Vec::new(), buckets: Vec::new(), rest: Vec::new() }
     }
 
@@ -138,11 +146,15 @@ impl GlobSet {
         hit
     }
 
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.globs }
+    {
         self.globs.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now.globs) 0 }
+    {
         self.globs.len() == 0
     }
 

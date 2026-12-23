@@ -49,7 +49,9 @@ pub struct GlobOptions {
 
 impl GlobOptions {
     /// The crate's defaults on Unix: `\` escapes, and nothing else is on.
-    pub fn default() -> GlobOptions {
+    pub fn default() -> GlobOptions
+        ensures { specs.IsDefault result }
+    {
         GlobOptions {
             case_insensitive: false,
             literal_separator: false,

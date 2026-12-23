@@ -75,9 +75,18 @@ set.is_match("README.md");                                       // false
 | `set.is_match(p)` | `result ≡ any_glob set.now.globs p.now` |
 | `set.matches_all(p)` | `result ≡ all_match set.now.globs p.now` |
 | `set.matches(p)` | `result ≡ matching set.now.globs p.now 0` |
+| `GlobSetBuilder::new()`, `GlobSet::empty()` | `result.globs ≡ []` |
+| `b.add(g)` | `b.new.globs ≡ b.old.globs ++ [ g ]` |
+| `b.build()` | `(set : types.GlobSet) × (result ≡ Ok set) × (set.globs ≡ b.now.globs)`: always Ok |
+| `set.len()`, `set.is_empty()` | `result ≡ length set.now.globs`, `result ≡ eqb (length set.now.globs) 0` |
+| `GlobBuilder::new(t)`, `GlobOptions::default()` | The text `t`, and `IsDefault` options: only `backslash_escape` on |
+| `GlobBuilder::case_insensitive(yes)` and the other options | `result.opts ≡ record self.opts { case_insensitive = yes }`, same text |
+| `GlobBuilder::build()`, `Glob::new(t)` | `(g : types.Glob) → result ≡ Ok g → (g.glob ≡ …) × …`: the builder's text and options |
 
-What a glob's tokens are is not proved: the parser is tested against the crate. So a proof can rely on a match being
-exactly what the tokens say, and on the answers of a set being those of its globs.
+What a glob's tokens are, and when `Glob::new` gives an error, is not proved: the parser is tested against the crate.
+So a proof can rely on a match being exactly what the tokens say, and on a set that it built having exactly the globs
+it added, in order. [`example`](../../example/src/main.rt) has `either`, which builds a set of two globs and proves
+that it matches when one of them does.
 
 ## Check your work
 
